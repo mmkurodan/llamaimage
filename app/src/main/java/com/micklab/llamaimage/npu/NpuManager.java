@@ -101,6 +101,7 @@ public final class NpuManager {
         File stamp = new File(out, ".built");
         stamp.delete();
         deleteTree(cacheDir(modelId));   // compiled contexts belong to the old weights
+        deleteTree(videoCacheDir(modelId));
         File assets = assetDir();
         NpuModelAssembler.assemble(assets, "text_encoder", checkpoint, out,
                 p -> status.onStatus("NPU 用に変換中（テキストエンコーダ） " + p + "%"));
@@ -152,8 +153,18 @@ public final class NpuManager {
         return new File(modelDir(modelId), "video");
     }
 
+    /**
+     * Compiled video contexts: NOT under {@link #cacheDir} (a DSP crash in the image path deletes
+     * that, and the video compile takes over an hour). Moves the old location over once.
+     */
     private File videoCacheDir(String modelId) {
-        return new File(cacheDir(modelId), "video");
+        File dir = new File(ctx.getFilesDir(), "npu-ctx-video/" + modelId);
+        File old = new File(cacheDir(modelId), "video");
+        if (!dir.exists() && old.isDirectory()) {
+            dir.getParentFile().mkdirs();
+            if (!old.renameTo(dir)) deleteTree(old);
+        }
+        return dir;
     }
 
     /** Video templates (small) + the motion module (907 MB, Hugging Face). Blocking. */
@@ -236,7 +247,7 @@ public final class NpuManager {
         return null;
     }
 
-    /** Removes only the compiled HTP contexts of {@code modelId}: the next open recompiles them. */
+    /** Removes only the compiled HTP contexts of the IMAGE model {@code modelId} (video kept). */
     public void deleteCompiled(String modelId) {
         deleteTree(cacheDir(modelId));
     }
@@ -245,6 +256,7 @@ public final class NpuManager {
     public void delete(String modelId) {
         deleteTree(modelDir(modelId));
         deleteTree(cacheDir(modelId));
+        deleteTree(videoCacheDir(modelId));
     }
 
     private static void deleteTree(File f) {

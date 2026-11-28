@@ -41,6 +41,11 @@ public class NpuVideoJavaTest {
                 }
             }
             javax.imageio.ImageIO.write(sheet, "png", new File(out, "java_sheet.png"));
+            // the device's NPU-vs-CPU check (here CPU vs CPU: every part must give cos 1)
+            vp.diagnose(a[7], 42, msg -> {
+                System.out.println("[java] " + msg);
+                if (!msg.contains("cos 1.00000")) throw new IllegalStateException("diagnose: " + msg);
+            });
         }
     }
 

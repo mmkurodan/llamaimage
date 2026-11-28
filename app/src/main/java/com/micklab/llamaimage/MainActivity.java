@@ -298,7 +298,7 @@ public class MainActivity extends Activity {
         }
 
         generateButton.setOnClickListener(v -> {
-            if (currentTab == TAB_VIDEO) startVideoGeneration();
+            if (currentTab == TAB_VIDEO) startVideoTab();
             else startGeneration(currentTab == TAB_IMG2IMG);
         });
         cancelButton.setOnClickListener(v -> cancelGeneration());
@@ -1806,9 +1806,23 @@ public class MainActivity extends Activity {
      * time, delete the model's compiled contexts so the next load recompiles them (a broken context
      * crashes the DSP on every run); if it crashes again after that, use the CPU for this model.
      */
+    /** Models already reloaded (contexts kept) after a DSP crash in this process. */
+    static final java.util.Set<String> NPU_SSR_RELOADED = java.util.Collections.synchronizedSet(new java.util.HashSet<>());
+
     private void handleNpuCrash(String error) {
         ModelCatalog.ModelSpec spec = currentSpec();
         if (spec == null) return;
+        if (NPU_SSR_RELOADED.add(spec.id)) {
+            // First crash in this process: often transient (2026-11-28: right after the NPU video
+            // test, valid contexts crashed once). Reload from the cache before deleting anything.
+            appendLog("NPU: DSP がクラッシュしました。最適化データはそのままで NPU を読み込み直します");
+            new AlertDialog.Builder(this).setTitle("NPU エラー")
+                    .setMessage("NPU（Hexagon DSP）が一時的にクラッシュしました。最適化データはそのままで NPU を読み込み直します"
+                            + "（数秒）。終わったらもう一度「生成する」を押してください。\n\n詳細: " + error)
+                    .setPositiveButton("OK", null).show();
+            ensureModelLoaded();
+            return;
+        }
         java.util.Set<String> once = new java.util.HashSet<>(prefs().getStringSet(PREFS_NPU_CRASHED, new java.util.HashSet<>()));
         String msg;
         if (!once.contains(spec.id)) {
@@ -1832,6 +1846,7 @@ public class MainActivity extends Activity {
 
     /** An NPU generation of {@code modelId} succeeded: forget an earlier crash. */
     private void npuSucceeded(String modelId) {
+        NPU_SSR_RELOADED.remove(modelId);
         java.util.Set<String> once = prefs().getStringSet(PREFS_NPU_CRASHED, null);
         if (once != null && once.contains(modelId)) {
             java.util.Set<String> n = new java.util.HashSet<>(once);
@@ -2267,6 +2282,37 @@ public class MainActivity extends Activity {
         v.setPadding(dp(14), dp(12), dp(14), dp(12));
         v.setBackground(rounded(C_SURFACE, 16, C_STROKE));
         String[] saved = prefs().getString(PREFS_VIDEO, "24,8,35,20,0,1,8").split(",");
+        vAiMode = prefs().getBoolean(PREFS_VIDEO_AI, false);
+
+        // Method: AI video model (AnimateDiff-Lightning on the NPU) or the chained img2img video.
+        LinearLayout modeRow = new LinearLayout(this);
+        modeRow.setOrientation(LinearLayout.HORIZONTAL);
+        vModeAiButton = button("AI 動画モデル（NPU）", BTN_GHOST);
+        vModeChainButton = button("画像をつなぐ（従来）", BTN_GHOST);
+        vModeAiButton.setTextSize(13);
+        vModeChainButton.setTextSize(13);
+        vModeAiButton.setOnClickListener(x -> setVideoAiMode(true));
+        vModeChainButton.setOnClickListener(x -> setVideoAiMode(false));
+        vModeAiButton.setOnLongClickListener(x -> {
+            saveVideoFailed(new java.util.HashSet<>());
+            Toast.makeText(this, "NPU 動画: 失敗パートの記録を消去しました", Toast.LENGTH_SHORT).show();
+            appendLog("NPU 動画: 失敗パートの記録を消去");
+            return true;
+        });
+        modeRow.addView(vModeAiButton, new LinearLayout.LayoutParams(0, dp(44), 1f));
+        LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(0, dp(44), 1f);
+        mlp.leftMargin = dp(8);
+        modeRow.addView(vModeChainButton, mlp);
+        v.addView(modeRow);
+
+        vAiPanel = text("", 12, C_TEXT2);
+        vAiPanel.setLineSpacing(0, 1.25f);
+        v.addView(vAiPanel, marginLp(0, 10, 0, 0));
+
+        LinearLayout old = new LinearLayout(this);
+        old.setOrientation(LinearLayout.VERTICAL);
+        vChainPanel = old;
+        v.addView(old, marginLp(0, 10, 0, 0));
         vFromInput = saved.length > 4 && "1".equals(saved[4]);
         vColorLock = saved.length <= 5 || "1".equals(saved[5]);
 
@@ -2277,7 +2323,7 @@ public class MainActivity extends Activity {
         row1.addView(labeled("コマ数（2〜120）", vFramesEdit, true));
         row1.addView(labeled("fps（1〜30）", vFpsEdit, true));
         ((LinearLayout.LayoutParams) row1.getChildAt(1).getLayoutParams()).leftMargin = dp(8);
-        v.addView(row1);
+        old.addView(row1);
         LinearLayout row2 = new LinearLayout(this);
         row2.setOrientation(LinearLayout.HORIZONTAL);
         vStrengthEdit = numField(saved[2]);
@@ -2285,9 +2331,9 @@ public class MainActivity extends Activity {
         row2.addView(labeled("コマごとの変化量 %（10〜90）", vStrengthEdit, true));
         row2.addView(labeled("ズーム ‰/コマ（0〜100）", vZoomEdit, true));
         ((LinearLayout.LayoutParams) row2.getChildAt(1).getLayoutParams()).leftMargin = dp(8);
-        v.addView(row2, marginLp(0, 10, 0, 0));
+        old.addView(row2, marginLp(0, 10, 0, 0));
         vCycleEdit = numField(saved.length > 6 ? saved[6] : "8");
-        v.addView(labeled("ポーズ切替: 1 周のコマ数（2〜60、プロンプトが 2 行以上のとき）", vCycleEdit, false),
+        old.addView(labeled("ポーズ切替: 1 周のコマ数（2〜60、プロンプトが 2 行以上のとき）", vCycleEdit, false),
                 marginLp(0, 10, 0, 0));
 
         LinearLayout row3 = new LinearLayout(this);
@@ -2310,7 +2356,7 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, dp(44), 1f);
         clp.leftMargin = dp(8);
         row3.addView(vColorButton, clp);
-        v.addView(row3, marginLp(0, 10, 0, 0));
+        old.addView(row3, marginLp(0, 10, 0, 0));
 
         vMaskButton = button("", BTN_GHOST);
         vMaskButton.setTextSize(13);
@@ -2322,23 +2368,13 @@ public class MainActivity extends Activity {
             }
             updateVideoButtons();
         });
-        v.addView(vMaskButton, sizedLp(ViewGroup.LayoutParams.MATCH_PARENT, dp(44), 0, 8, 0, 0));
+        old.addView(vMaskButton, sizedLp(ViewGroup.LayoutParams.MATCH_PARENT, dp(44), 0, 8, 0, 0));
 
         vPlayButton = button("▶  前回の動画を再生", BTN_SECONDARY);
         vPlayButton.setVisibility(View.GONE);
         vPlayButton.setOnClickListener(x -> openVideoPlayer(lastVideoUri));
         v.addView(vPlayButton, sizedLp(ViewGroup.LayoutParams.MATCH_PARENT, dp(44), 0, 10, 0, 0));
 
-        Button npuVideo = button("NPU 動画（試験: AnimateDiff-Lightning 8 コマ 256px）", BTN_GHOST);
-        npuVideo.setTextSize(13);
-        npuVideo.setOnClickListener(x -> startNpuVideoTest());
-        npuVideo.setOnLongClickListener(x -> {
-            saveVideoFailed(new java.util.HashSet<>());
-            Toast.makeText(this, "NPU 動画: 失敗パートの記録を消去しました", Toast.LENGTH_SHORT).show();
-            appendLog("NPU 動画: 失敗パートの記録を消去");
-            return true;
-        });
-        v.addView(npuVideo, sizedLp(ViewGroup.LayoutParams.MATCH_PARENT, dp(44), 0, 10, 0, 0));
 
         TextView hint = text("1 コマ目をプロンプトから（または「画像→画像」の入力画像から）作り、少しズームしながら"
                 + "画像→画像を繰り返して動画（音なし MP4）にします。シードは全コマ共通（-1 なら最初に決めた値）。"
@@ -2348,9 +2384,26 @@ public class MainActivity extends Activity {
                 + "「1 周のコマ数」で繰り返すループ動画にします（ズームは使いません。変化量は 50〜65 % 程度がおすすめ）。"
                 + "NPU では中間コマのプロンプトを混ぜて滑らかにつなぎます。保存先: Movies/llamaimage", 11, C_TEXT3);
         hint.setLineSpacing(0, 1.2f);
-        v.addView(hint, marginLp(0, 10, 0, 0));
+        old.addView(hint, marginLp(0, 10, 0, 0));
         updateVideoButtons();
         return v;
+    }
+
+    static final String PREFS_VIDEO_AI = "video_ai_mode";
+    private boolean vAiMode;
+    private Button vModeAiButton, vModeChainButton;
+    private TextView vAiPanel;
+    private View vChainPanel;
+
+    private void setVideoAiMode(boolean ai) {
+        vAiMode = ai;
+        prefs().edit().putBoolean(PREFS_VIDEO_AI, ai).apply();
+        updateVideoButtons();
+    }
+
+    private void startVideoTab() {
+        if (vAiMode) startNpuVideoTest();
+        else startVideoGeneration();
     }
 
     static final String PREFS_NPU_VIDEO_PENDING = "npu_video_pending";
@@ -2584,6 +2637,18 @@ public class MainActivity extends Activity {
                 });
                 uri = publishVideo(tmp, seed);
                 appendLogUi("NPU 動画: seed " + seed + "、prompt \"" + prompt + "\"");
+                // Accuracy of the NPU vs the CPU, part by part (test build: the 2026-11-28 device video
+                // was blotchy while the same ONNX files give a clean video on the CPU).
+                setStatusUi("NPU 動画: 精度診断中（NPU と CPU の比較、1〜2 分）…");
+                appendLogUi("NPU 動画: 精度診断（各パートの NPU 出力を CPU と比較。cos が 1 に近いほど一致）");
+                final com.micklab.llamaimage.npu.NpuVideoPipeline vpd = vp;
+                try {
+                    long td = SystemClock.elapsedRealtime();
+                    vpd.diagnose(prompt, seed, msg -> appendLogUi(msg));
+                    appendLogUi("NPU 動画: 精度診断 完了 " + (SystemClock.elapsedRealtime() - td) / 1000 + "s / " + memInfo());
+                } catch (Throwable dt) {
+                    appendLogUi("NPU 動画: 精度診断 失敗 — " + dt);
+                }
             } catch (Throwable t) {
                 error = t.getMessage() != null ? t.getMessage() : t.toString();
                 String[] st = android.util.Log.getStackTraceString(t).split("\n");
@@ -2835,6 +2900,19 @@ public class MainActivity extends Activity {
     }
 
     private void updateVideoButtons() {
+        if (vModeAiButton != null) {
+            vModeAiButton.setText((vAiMode ? "● " : "○ ") + "AI 動画モデル（NPU）");
+            vModeChainButton.setText((vAiMode ? "○ " : "● ") + "画像をつなぐ（従来）");
+            vAiPanel.setVisibility(vAiMode ? View.VISIBLE : View.GONE);
+            vChainPanel.setVisibility(vAiMode ? View.GONE : View.VISIBLE);
+            vAiPanel.setText("試験版: AnimateDiff-Lightning（8 コマ・256px・4 ステップ）を NPU で動かします。\n"
+                    + "使い方: プロンプトを入力して「生成する」。8 コマの動きを 3 回くり返した動画（Movies/llamaimage）を保存します。\n"
+                    + "・初回だけ NPU 向け最適化に 1 時間以上かかります（画面をつけたまま、充電しながらがおすすめ）。"
+                    + "2 回目以降は最適化済みデータを読むので、準備数十秒＋生成十数秒です。\n"
+                    + "・NPU 対応の SD1.5 モデル（DreamShaper 8 LCM など）と Snapdragon 端末が必要です。\n"
+                    + "・終わるとダイアログが出ます。「ログを共有」で詳しいログを送れます。\n"
+                    + "（このボタンの長押し: 最適化に失敗したパートの記録を消去）");
+        }
         vStartButton.setText(vFromInput ? "開始: 入力画像から" : "開始: プロンプトから");
         vColorButton.setText(onOff("色を固定", vColorLock));
         if (vMaskMode == 2 && initMask == null) vMaskMode = 0;

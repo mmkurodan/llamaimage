@@ -37,6 +37,7 @@ public final class NpuVideoPipeline implements Closeable {
     }
 
     private final String[] parts;
+    private final File videoDir;
     private static final int TRAIN_STEPS = 1000;
 
     private final OrtEnvironment env = OrtEnvironment.getEnvironment();
@@ -62,6 +63,7 @@ public final class NpuVideoPipeline implements Closeable {
      */
     public NpuVideoPipeline(File baseDir, File videoDir, Map<String, String> qnnOptions, File cacheDir,
                             NpuPipeline.Log log, java.util.Set<String> failed) throws IOException {
+        this.videoDir = videoDir;
         parts = partsIn(videoDir, ".onnx");
         if (parts.length == 0) throw new IOException("動画 UNet がありません: " + videoDir);
         unet = new OrtSession[parts.length];
@@ -222,6 +224,77 @@ public final class NpuVideoPipeline implements Closeable {
                 if (v != null) v.close();
             }
         }
+    }
+
+    /**
+     * Accuracy check of the NPU against the ORT CPU provider, part by part: one UNet pass (first
+     * step of {@code prompt}/{@code seed}); every part runs on the NPU and on the CPU with the SAME
+     * inputs (the NPU chain's), outputs compared (cosine, max |diff|, max |cpu|). Slow (CPU).
+     */
+    public void diagnose(String prompt, long seed, NpuPipeline.Log log) throws OrtException {
+        float[] hidden;
+        int[] ids = tokenizer.encode(prompt);
+        try (OnnxTensor in = OnnxTensor.createTensor(env, IntBuffer.wrap(ids), new long[]{1, ClipTokenizer.LENGTH});
+             OrtSession.Result r = NpuPipeline.run(textEncoder, "text_encoder", NpuPipeline.single("input_ids", in))) {
+            hidden = NpuPipeline.floats(r);
+        }
+        int t = timesteps(4)[0];
+        double s0 = sigmaTable[t];
+        int n = frames * 4 * latent * latent;
+        float[] x = new float[n];
+        Random rng = new Random(seed);
+        float scale = (float) (1.0 / Math.sqrt(s0 * s0 + 1.0));
+        for (int i = 0; i < n; i++) x[i] = (float) (rng.nextGaussian() * s0) * scale;
+        Map<String, OnnxTensor> vals = new HashMap<>();
+        List<OrtSession.Result> results = new ArrayList<>();
+        try {
+            vals.put("sample", OnnxTensor.createTensor(env, FloatBuffer.wrap(x), new long[]{frames, 4, latent, latent}));
+            vals.put("timestep", OnnxTensor.createTensor(env, FloatBuffer.wrap(new float[]{t}), new long[]{1}));
+            vals.put("encoder_hidden_states", OnnxTensor.createTensor(env, FloatBuffer.wrap(hidden),
+                    new long[]{1, ClipTokenizer.LENGTH, NpuPipeline.HIDDEN}));
+            for (int p = 0; p < unet.length; p++) {
+                Map<String, OnnxTensor> in = new HashMap<>();
+                for (String name : unet[p].getInputNames()) in.put(name, vals.get(name));
+                long t0 = System.currentTimeMillis();
+                OrtSession.Result rn = NpuPipeline.run(unet[p], parts[p], in);
+                long tn = System.currentTimeMillis() - t0;
+                results.add(rn);
+                StringBuilder sb = new StringBuilder("診断 " + parts[p] + "（NPU " + tn + "ms）:");
+                try (OrtSession cpu = cpuSession(new File(videoDir, parts[p] + ".onnx"));
+                     OrtSession.Result rc = cpu.run(in)) {
+                    for (Map.Entry<String, ai.onnxruntime.OnnxValue> e : rn) {
+                        float[] a = buf(((OnnxTensor) e.getValue()).getFloatBuffer());
+                        float[] b = buf(((OnnxTensor) rc.get(e.getKey()).get()).getFloatBuffer());
+                        double dot = 0, na = 0, nb = 0, md = 0, mb = 0;
+                        int bad = 0;
+                        for (int i = 0; i < a.length; i++) {
+                            if (!Float.isFinite(a[i])) { bad++; continue; }
+                            dot += (double) a[i] * b[i];
+                            na += (double) a[i] * a[i];
+                            nb += (double) b[i] * b[i];
+                            md = Math.max(md, Math.abs(a[i] - b[i]));
+                            mb = Math.max(mb, Math.abs(b[i]));
+                        }
+                        sb.append(String.format(java.util.Locale.US, " %s cos %.5f maxdiff %.3g max|cpu| %.3g%s",
+                                e.getKey(), dot / Math.sqrt(na * nb + 1e-30), md, mb, bad > 0 ? " 非有限 " + bad : ""));
+                    }
+                }
+                log.log(sb.toString());
+                for (Map.Entry<String, ai.onnxruntime.OnnxValue> e : rn) vals.put(e.getKey(), (OnnxTensor) e.getValue());
+            }
+        } finally {
+            for (OrtSession.Result r : results) r.close();
+            for (String name : new String[]{"sample", "timestep", "encoder_hidden_states"}) {
+                OnnxTensor v = vals.get(name);
+                if (v != null) v.close();
+            }
+        }
+    }
+
+    private static float[] buf(FloatBuffer fb) {
+        float[] a = new float[fb.remaining()];
+        fb.get(a);
+        return a;
     }
 
     private byte[] decode(float[] lat) throws OrtException {
