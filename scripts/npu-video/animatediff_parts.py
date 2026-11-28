@@ -206,15 +206,27 @@ def layers(unet):
     return out
 
 
+# HTP compile cost is not proportional to weight MB: every layer compiles alone (v5), but a
+# 397 MB part with 4 motion modules (d0/d1, 8x32x32 / 8x16x16 tokens) grew past 5 GB (v6).
+# So a part holds at most this many motion modules, besides the MB budget.
+MAX_MM_PER_PART = 1
+
+
+def _is_mm(L):
+    return ".mm" in L.name
+
+
 def group(lays, budget_mb):
-    """[(first, last)) layer ranges, each <= budget_mb unless a single layer is larger."""
-    ranges, start, acc = [], 0, 0.0
+    """[(first, last)) layer ranges, each <= budget_mb unless a single layer is larger, and with
+    at most MAX_MM_PER_PART motion modules (budget_mb <= 0: one layer per part)."""
+    ranges, start, acc, mms = [], 0, 0.0, 0
     for k, L in enumerate(lays):
         m = L.mb()
-        if k > start and acc + m > budget_mb:
+        if k > start and (acc + m > budget_mb or (_is_mm(L) and mms + 1 > MAX_MM_PER_PART)):
             ranges.append((start, k))
-            start, acc = k, 0.0
+            start, acc, mms = k, 0.0, 0
         acc += m
+        mms += _is_mm(L)
     ranges.append((start, len(lays)))
     return ranges
 
