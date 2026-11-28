@@ -294,6 +294,7 @@ public class MainActivity extends Activity {
                 appendLog("  → " + part + " を「最適化できないパート」に記録しました。次回はこれを飛ばして残りを最適化します"
                         + "（ボタンの長押しで記録を消去）");
             }
+            reopenVideoLogAfterKill(part, dog);
         }
 
         generateButton.setOnClickListener(v -> {
@@ -2353,6 +2354,7 @@ public class MainActivity extends Activity {
     }
 
     static final String PREFS_NPU_VIDEO_PENDING = "npu_video_pending";
+    static final String PREFS_NPU_VIDEO_LOG = "npu_video_log";   // uri \n name of the last test log
     static final String PREFS_NPU_VIDEO_COMPILING = "npu_video_compiling";
     static final String PREFS_NPU_VIDEO_WATCHDOG = "npu_video_watchdog";
     static final String PREFS_NPU_VIDEO_FAILED = "npu_video_failed";
@@ -2384,9 +2386,29 @@ public class MainActivity extends Activity {
     /** Full log of one NPU video test in Download/llamaimage (the in-app log keeps only the tail). */
     private volatile java.io.Writer vLogFile;
     private String vLogName;
+    private Uri vLogUri;
+
+    /** Share the test log (e.g. to Termux, which saves it to ~/downloads for the developer's tools). */
+    private void shareVideoLog() {
+        if (vLogUri == null) {
+            Toast.makeText(this, "ログファイルがありません", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        Intent i = new Intent(Intent.ACTION_SEND);
+        i.setType("text/plain");
+        i.putExtra(Intent.EXTRA_STREAM, vLogUri);
+        i.putExtra(Intent.EXTRA_SUBJECT, vLogName);
+        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        try {
+            startActivity(Intent.createChooser(i, "NPU 動画ログを共有"));
+        } catch (RuntimeException e) {
+            Toast.makeText(this, "共有できません: " + e.getMessage(), Toast.LENGTH_LONG).show();
+        }
+    }
 
     private void openVideoLog() {
         closeVideoLog();
+        vLogUri = null;
         if (Build.VERSION.SDK_INT < 29) return;
         try {
             vLogName = "llamaimage_npu_video_" + new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date()) + ".txt";
@@ -2395,11 +2417,34 @@ public class MainActivity extends Activity {
             cv.put(MediaStore.Downloads.MIME_TYPE, "text/plain");
             cv.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/llamaimage");
             Uri u = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
+            vLogUri = u;
+            if (u != null) prefs().edit().putString(PREFS_NPU_VIDEO_LOG, u + "\n" + vLogName).commit();
             OutputStream os = u == null ? null : getContentResolver().openOutputStream(u);
             if (os != null) vLogFile = new java.io.OutputStreamWriter(os, java.nio.charset.StandardCharsets.UTF_8);
         } catch (RuntimeException | IOException e) {
             vLogFile = null;
         }
+    }
+
+    /** After a kill during the test: append the startup report to that test's log, offer to share it. */
+    private void reopenVideoLogAfterKill(String part, String dog) {
+        String saved = prefs().getString(PREFS_NPU_VIDEO_LOG, null);
+        if (saved == null || !saved.contains("\n")) return;
+        try {
+            vLogUri = Uri.parse(saved.substring(0, saved.indexOf('\n')));
+            vLogName = saved.substring(saved.indexOf('\n') + 1);
+            try (OutputStream os = getContentResolver().openOutputStream(vLogUri, "wa")) {
+                if (os != null) os.write(("==== 再起動後 ====\nアプリが終了しました" + (part != null ? "（" + part + " の最適化中）" : "")
+                        + "\n" + (dog != null ? dog : String.valueOf(lastExitReason())) + "\n")
+                        .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            }
+        } catch (RuntimeException | IOException e) {
+            return;
+        }
+        new AlertDialog.Builder(this).setTitle("NPU 動画（試験）が中断されました")
+                .setMessage((dog != null ? dog : "最適化中にアプリが終了しました") + "\n\n全ログ: Download/llamaimage/" + vLogName)
+                .setNeutralButton("ログを共有", (d, w) -> shareVideoLog())
+                .setPositiveButton("OK", null).show();
     }
 
     private void closeVideoLog() {
@@ -2559,12 +2604,19 @@ public class MainActivity extends Activity {
                     appendLog("NPU 動画（試験）: 保存 Movies/llamaimage（合計 " + formatDuration(secs) + "）");
                     finishGeneration("NPU 動画を保存しました（" + formatDuration(secs) + "）");
                     updateVideoButtons();
-                    openVideoPlayer(u);
+                    closeVideoLog();
+                    new AlertDialog.Builder(this).setTitle("NPU 動画（試験）完了")
+                            .setMessage("動画を保存しました（" + formatDuration(secs) + "）"
+                                    + (vLogName != null ? "\n\n全ログ: Download/llamaimage/" + vLogName : ""))
+                            .setPositiveButton("再生", (d, w) -> openVideoPlayer(u))
+                            .setNeutralButton("ログを共有", (d, w) -> shareVideoLog())
+                            .setNegativeButton("閉じる", null).show();
                 } else {
                     appendLog("NPU 動画（試験）: " + err);
                     finishGeneration("NPU 動画（試験）失敗 — " + err);
                     new AlertDialog.Builder(this).setTitle("NPU 動画（試験）失敗")
                             .setMessage(err + (vLogName != null ? "\n\n全ログ: Download/llamaimage/" + vLogName : ""))
+                            .setNeutralButton("ログを共有", (d, w) -> shareVideoLog())
                             .setPositiveButton("OK", null).show();
                 }
                 closeVideoLog();
