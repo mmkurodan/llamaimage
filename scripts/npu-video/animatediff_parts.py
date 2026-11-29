@@ -72,10 +72,11 @@ def patch_4d(unet):
 
 class TemporalElementwiseAttnProcessor:
     """Motion-module (temporal) self-attention on FRAME-MAJOR tokens [F, P, C] (see
-    _temporal_forward_4d): the sequence is axis 0 (F = 8 frames), P = H*W pixels. No MatMul,
-    no transpose: F Mul + ReduceSum for the scores and F Mul + Add for the output, rank <= 4:
-        s[i,p,h,j] = sum_d q[i,p,h,d] * k[j,p,h,d] * scale ;  w = softmax_j(s)
-        o[i,p,h,:] = sum_j w[i,p,h,j] * v[j,p,h,:]
+    _temporal_forward_4d): the sequence is axis 0 (F = 8 frames), P = H*W pixels. No MatMul, no
+    transpose, rank <= 4, and only a handful of ops (v8: broadcast instead of v7's 2F slices,
+    which made ~50 ops per attention and an HTP compile of 10-17 min per 32x32 motion module):
+        s[i,j,ph] = sum_d q[i,1,ph,d] * k[1,j,ph,d] * scale ;  w = softmax_j(s)
+        o[i,ph,:] = sum_j w[i,j,ph,1] * v[1,j,ph,:]
     """
 
     def __call__(self, attn, hidden_states, encoder_hidden_states=None, attention_mask=None, temb=None,
@@ -86,14 +87,12 @@ class TemporalElementwiseAttnProcessor:
         f, p, inner = q.shape
         hd = attn.heads
         d = inner // hd
-        q = (q * attn.scale).reshape(f, p, hd, d)                       # [f, p, h, d]
-        k = k.reshape(f, p, hd, d)
-        v = v.reshape(f, p, hd, d)
-        s = torch.cat([(q * k[j:j + 1]).sum(dim=-1, keepdim=True) for j in range(f)], dim=-1)  # [f,p,h,f]
-        w = torch.softmax(s, dim=-1)
-        o = w[..., 0:1] * v[0:1]
-        for j in range(1, f):
-            o = o + w[..., j:j + 1] * v[j:j + 1]                        # [f, p, h, d]
+        q = (q * attn.scale).reshape(f, 1, p * hd, d)                   # [f, 1, ph, d]
+        k = k.reshape(1, f, p * hd, d)                                  # [1, f, ph, d]
+        v = v.reshape(1, f, p * hd, d)
+        s = (q * k).sum(dim=-1, keepdim=True)                           # [f, f, ph, 1]
+        w = torch.softmax(s, dim=1)
+        o = (w * v).sum(dim=1)                                          # [f, ph, d]
         o = o.reshape(f, p, inner)
         o = attn.to_out[1](attn.to_out[0](o))
         if attn.residual_connection:
