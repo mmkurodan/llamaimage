@@ -313,13 +313,24 @@ def _is_mm(L):
     return ".mm" in L.name
 
 
+# Spatial transformers at the top resolution (64x64 tokens at 512 px) take ~2.9 GB each to
+# compile for the HTP (offline QNN 2.52 check), and a part with two of them plus neighbours took
+# 8 GB (device: failed at 6.7 GB / killed): each one is a part of its own.
+ISOLATE_PREFIXES = ("d0.attn", "u3.attn")
+
+
+def _isolated(L):
+    return L.name.startswith(ISOLATE_PREFIXES)
+
+
 def group(lays, budget_mb):
     """[(first, last)) layer ranges, each <= budget_mb unless a single layer is larger, and with
     at most MAX_MM_PER_PART motion modules (budget_mb <= 0: one layer per part)."""
     ranges, start, acc, mms = [], 0, 0.0, 0
     for k, L in enumerate(lays):
         m = L.mb()
-        if k > start and (acc + m > budget_mb or (_is_mm(L) and mms + 1 > MAX_MM_PER_PART)):
+        if k > start and (acc + m > budget_mb or (_is_mm(L) and mms + 1 > MAX_MM_PER_PART)
+                          or _isolated(L) or _isolated(lays[k - 1])):
             ranges.append((start, k))
             start, acc, mms = k, 0.0, 0
         acc += m

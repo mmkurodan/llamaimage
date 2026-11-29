@@ -14,7 +14,7 @@ permissions:
   contents: write
 
 env:
-  RELEASE_TAG: npu-video-v9
+  RELEASE_TAG: npu-video-v10
   BUDGET_MB: '450'   # parts <= 450 MB AND <= 1 motion module (animatediff_parts.MAX_MM_PER_PART)
   FRAMES: '8'
   SIZE: '512'
@@ -49,6 +49,22 @@ jobs:
         run: |
           python -u scripts/npu-video/animatediff_probe.py --checkpoint ck/ar181.safetensors --adapter ck/adl4.safetensors \
             --out vmodels --frames "$FRAMES" --size "$SIZE" --budget-mb "$BUDGET_MB" --generate
+
+      # The device's HTP compiler (QNN 2.52, SM8850) on x86-64: every part must compile, and its
+      # peak memory stay small enough for the phone (v9's 64x64 parts took 4-8 GB; device killed).
+      - name: Offline HTP compile of every part (QNN 2.52, SM8850) + peak memory
+        run: |
+          set -e
+          python -m venv qv && qv/bin/pip install -q onnxruntime-qnn==2.8.0 numpy
+          qv/bin/python -u scripts/npu-video/qnn_offline_check.py --models vmodels --templates vmodels --out qout --quiet 2>&1 | grep -A40 SUMMARY
+          qv/bin/python - <<'PY'
+          import json, re, sys
+          r = json.load(open("qout/results.json"))
+          bad = {p: v for p, v in r.items() if not v.startswith("OK") or int(re.search(r"peak (\d+)", v).group(1)) > 3500}
+          if bad:
+              sys.exit(f"parts that fail or exceed 3500 MB: {bad}")
+          PY
+          rm -rf qout qv
 
       - name: Templates + device-equivalent assembly (byte-verified, one ORT pass)
         run: |
@@ -103,6 +119,9 @@ jobs:
           v9: v8's 32x32 / 64x64 parts failed "Failed to finalize QNN graph": attention, feed-forward,
           temporal attention and ResNet blocks are chunked so no tensor exceeds 21M elements
           (134M for attention scores), the sizes that compile on the HTP.
+          v10: the real cause was the device's QNN 2.42 (2.52 prepares every v9 part); the 64x64
+          spatial transformers take ~2.9 GB each to compile, so each is a part of its own (v9's
+          part with two of them took 8 GB). CI compiles every part offline with QNN 2.52 for SM8850.
           The templates contain NO model weights: the app writes vunet_N.weights on the device from the
           user's SD1.5 checkpoint and AnimateDiff-Lightning (ByteDance, 4-step diffusers file, CreativeML
           OpenRAIL-M: https://huggingface.co/ByteDance/AnimateDiff-Lightning) — the use restrictions of
@@ -122,7 +141,7 @@ jobs:
             echo "release $RELEASE_TAG exists — not republishing"; exit 0
           fi
           gh release create "$RELEASE_TAG" release/* --target "$GITHUB_SHA" --prerelease \
-            --title "NPU video v9: 512px, tensors chunked to the HTP limits (8 frames)" \
+            --title "NPU video v10: 512px, top-resolution attention compiled alone (QNN 2.52)" \
             --notes-file release/README.txt
 
       - name: Upload reference video
