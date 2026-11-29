@@ -2535,14 +2535,30 @@ public class MainActivity extends Activity {
             Toast.makeText(this, "処理中です", Toast.LENGTH_SHORT).show();
             return;
         }
-        final ModelCatalog.ModelSpec spec = currentSpec();
-        if (spec == null || !spec.npuCapable() || !com.micklab.llamaimage.npu.NpuManager.deviceMayHaveHtp()) {
-            Toast.makeText(this, "NPU 対応の SD1.5 モデル（Snapdragon 端末）を選んでください", Toast.LENGTH_LONG).show();
+        if (!com.micklab.llamaimage.npu.NpuManager.deviceMayHaveHtp()) {
+            Toast.makeText(this, "NPU（Snapdragon 端末）が必要です", Toast.LENGTH_LONG).show();
             return;
         }
+        // The video base is ALWAYS AbsoluteReality 1.8.1, whatever image model is selected: an LCM
+        // checkpoint (DreamShaper 8 LCM) + the Lightning motion module is distilled twice and
+        // gives burnt, blotchy frames (2026-11-29: reproduced on the host CPU in fp32; AR 1.8.1
+        // is clean). Its text encoder is built from the same checkpoint.
+        final ModelCatalog.ModelSpec spec = ModelCatalog.ABSOLUTE_REALITY;
         final File file = store.installedFile(spec);
         if (file == null) {
-            Toast.makeText(this, "「" + spec.title + "」をダウンロードしてください", Toast.LENGTH_LONG).show();
+            ModelStore.DownloadState ds = store.queryDownload(spec);
+            if (ds != null && ds.active()) {
+                Toast.makeText(this, "「" + spec.title + "」をダウンロード中です。終わってから「生成する」を押してください",
+                        Toast.LENGTH_LONG).show();
+                return;
+            }
+            new AlertDialog.Builder(this).setTitle("動画用モデルのダウンロード")
+                    .setMessage("AI 動画には「" + spec.title + "」(" + spec.sizeLabel() + ") を使います"
+                            + "（LCM 系のモデルでは動画の色が焼けたようになるため）。\n"
+                            + "ダウンロードが終わったら、もう一度「生成する」を押してください（Wi-Fi 推奨）。\n"
+                            + "画像生成で選んでいるモデルはそのままです。")
+                    .setPositiveButton("ダウンロード", (d, w) -> startDownload(spec, false))
+                    .setNegativeButton("キャンセル", null).show();
             return;
         }
         final String rawPrompt = promptEdit.getText().toString().trim().replace('\n', ' ');
@@ -2588,8 +2604,9 @@ public class MainActivity extends Activity {
                 appendLogUi("NPU 動画: 画像モデルを解放 / " + memInfo());
                 com.micklab.llamaimage.npu.NpuManager nm = npu();
                 nm.ensureAssets(this::setStatusUi);
+                nm.deleteOtherVideoBuilds(spec.id);   // a video UNet built from another checkpoint (GBs)
                 if (!nm.isBuilt(spec.id, spec.sha256)) {
-                    appendLogUi("NPU 動画: 画像用 NPU モデルを作成（テキストエンコーダ・トークナイザを共用）");
+                    appendLogUi("NPU 動画: " + spec.title + " を NPU 用に変換（テキストエンコーダ・トークナイザを共用）");
                     nm.ensureBuilt(spec.id, file, spec.sha256, this::setStatusUi);
                 }
                 long t1 = SystemClock.elapsedRealtime();
@@ -2945,10 +2962,11 @@ public class MainActivity extends Activity {
             vAiPanel.setVisibility(vAiMode ? View.VISIBLE : View.GONE);
             vChainPanel.setVisibility(vAiMode ? View.GONE : View.VISIBLE);
             vAiPanel.setText("試験版: AnimateDiff-Lightning（8 コマ・256px・4 ステップ）を NPU で動かします。\n"
-                    + "使い方: プロンプトを入力して「生成する」。8 コマの動きを 3 回くり返した動画（Movies/llamaimage）を保存します。\n"
+                    + "使い方: プロンプトを入力して「生成する」。8 コマ（約 1 秒）の動画を Movies/llamaimage に保存します。\n"
                     + "・初回だけ NPU 向け最適化に 1 時間以上かかります（画面をつけたまま、充電しながらがおすすめ）。"
                     + "2 回目以降は最適化済みデータを読むので、準備数十秒＋生成十数秒です。\n"
-                    + "・NPU 対応の SD1.5 モデル（DreamShaper 8 LCM など）と Snapdragon 端末が必要です。\n"
+                    + "・元モデルは常に AbsoluteReality 1.8.1（2.1 GB、初回にダウンロード）。画像生成で選んだモデルとは別です"
+                    + "（LCM 系だと色が焼けるため）。Snapdragon 端末が必要です。\n"
                     + "・終わるとダイアログが出ます。「ログを共有」で詳しいログを送れます。\n"
                     + "（このボタンの長押し: 最適化に失敗したパートの記録を消去）");
         }

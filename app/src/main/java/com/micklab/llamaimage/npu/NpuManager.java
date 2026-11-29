@@ -221,6 +221,21 @@ public final class NpuManager {
         IoUtil.writeString(stamp, want);
     }
 
+    /**
+     * Removes video UNets (weights + compiled contexts, several GB) built for any model other than
+     * {@code keepId}: the video base used to be the selected image model.
+     */
+    public void deleteOtherVideoBuilds(String keepId) {
+        File[] models = new File(root(), "models").listFiles();
+        if (models != null) for (File m : models) {
+            if (!m.getName().equals(keepId)) deleteTree(new File(m, "video"));
+        }
+        File[] ctxs = new File(ctx.getFilesDir(), "npu-ctx-video").listFiles();
+        if (ctxs != null) for (File c : ctxs) if (!c.getName().equals(keepId)) deleteTree(c);
+        File[] img = new File(ctx.getFilesDir(), "npu-ctx").listFiles();   // pre-separation location
+        if (img != null) for (File c : img) if (!c.getName().equals(keepId)) deleteTree(new File(c, "video"));
+    }
+
     /** Size of a built video UNet part's weights in MB (0 if not built). */
     public int videoPartMb(String modelId, String part) {
         return (int) (new File(videoDir(modelId), part + ".weights").length() / 1_000_000);
