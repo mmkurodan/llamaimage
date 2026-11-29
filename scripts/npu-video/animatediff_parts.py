@@ -80,6 +80,7 @@ SCORE_LIMIT = 8 * 4096 * 4096           # 134M elements
 
 def _chunks(total, per_item, limit):
     """Split sizes of an axis of length `total` so that n * per_item <= limit."""
+    total, per_item = int(total), int(per_item)     # traced shapes can be 0-d tensors
     n = max(1, min(total, limit // max(1, per_item)))
     out, left = [], total
     while left > 0:
