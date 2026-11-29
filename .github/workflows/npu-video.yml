@@ -2,7 +2,7 @@ name: NPU video models (AnimateDiff-Lightning)
 
 # 動画モデル（AnimateDiff-Lightning, 8 コマ x 512px）の NPU 用テンプレートを作る。SD1.5 UNet + 動きモジュールを
 # 静的形状 fp16 ONNX に書き出し、PyTorch と一致すること・端末と同じ組み立てがバイト一致することを確かめて
-# Release npu-video-v8 に公開する（重みは含まない。端末で SD1.5 モデル + 動きモジュールから組み立てる）。
+# Release npu-video-v9 に公開する（重みは含まない。端末で SD1.5 モデル + 動きモジュールから組み立てる）。
 on:
   workflow_dispatch:
   push:
@@ -14,7 +14,7 @@ permissions:
   contents: write
 
 env:
-  RELEASE_TAG: npu-video-v8
+  RELEASE_TAG: npu-video-v9
   BUDGET_MB: '450'   # parts <= 450 MB AND <= 1 motion module (animatediff_parts.MAX_MM_PER_PART)
   FRAMES: '8'
   SIZE: '512'
@@ -100,6 +100,9 @@ jobs:
           v6 (7 parts by MB only) blew past 5 GB on a 397 MB part with 4 motion modules.
           v8: 512 px (256 px broke the composition for some seeds); temporal attention as two broadcast
           Mul+ReduceSum (~12 ops instead of ~50; v7's 32x32 motion modules took 10-17 min each to compile).
+          v9: v8's 32x32 / 64x64 parts failed "Failed to finalize QNN graph": attention, feed-forward,
+          temporal attention and ResNet blocks are chunked so no tensor exceeds 21M elements
+          (134M for attention scores), the sizes that compile on the HTP.
           The templates contain NO model weights: the app writes vunet_N.weights on the device from the
           user's SD1.5 checkpoint and AnimateDiff-Lightning (ByteDance, 4-step diffusers file, CreativeML
           OpenRAIL-M: https://huggingface.co/ByteDance/AnimateDiff-Lightning) — the use restrictions of
@@ -119,7 +122,7 @@ jobs:
             echo "release $RELEASE_TAG exists — not republishing"; exit 0
           fi
           gh release create "$RELEASE_TAG" release/* --target "$GITHUB_SHA" --prerelease \
-            --title "NPU video v8: 512px, broadcast temporal attention, <= 1 motion module per part (8 frames)" \
+            --title "NPU video v9: 512px, tensors chunked to the HTP limits (8 frames)" \
             --notes-file release/README.txt
 
       - name: Upload reference video
