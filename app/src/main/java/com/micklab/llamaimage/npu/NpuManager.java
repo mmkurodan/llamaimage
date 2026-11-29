@@ -181,6 +181,8 @@ public final class NpuManager {
         File m = motionFile();
         File md = m.getParentFile();
         if (md != null && !md.isDirectory() && !md.mkdirs()) throw new IOException("作成できません: " + md);
+        File[] oldMotion = md == null ? null : md.listFiles();   // e.g. the 4-step file (900 MB)
+        if (oldMotion != null) for (File f : oldMotion) if (!f.getName().startsWith(m.getName())) f.delete();
         fetch(NpuVideoAssets.MOTION_URL, m, NpuVideoAssets.MOTION_SIZE, NpuVideoAssets.MOTION_SHA256, status);
     }
 

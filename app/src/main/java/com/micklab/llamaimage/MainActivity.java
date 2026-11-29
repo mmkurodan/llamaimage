@@ -2428,12 +2428,14 @@ public class MainActivity extends Activity {
     }
 
     static final String PREFS_NPU_VIDEO_PENDING = "npu_video_pending";
+    /** Run the per-part NPU-vs-CPU diagnosis after each NPU video (debug). */
+    static final boolean VIDEO_DIAGNOSE = false;
     static final String PREFS_NPU_VIDEO_LOG = "npu_video_log";   // uri \n name of the last test log
     static final String PREFS_NPU_VIDEO_COMPILING = "npu_video_compiling";
     static final String PREFS_NPU_VIDEO_WATCHDOG = "npu_video_watchdog";
     static final String PREFS_NPU_VIDEO_FAILED = "npu_video_failed";
     /** Compile memory limit: the process is ended (part recorded) before Android kills it. */
-    static final int NPU_VIDEO_RSS_LIMIT_MB = 5000;
+    static final int NPU_VIDEO_RSS_LIMIT_MB = 7000;   // 512 px parts need more than 256 px (5000)
 
     /** Parts that did not compile for the HTP, for the current video asset set. */
     private java.util.Set<String> loadVideoFailed() {
@@ -2455,7 +2457,7 @@ public class MainActivity extends Activity {
      * Experimental: text-to-video with AnimateDiff-Lightning on the NPU (NpuVideoPipeline). Frees
      * the loaded model first (RAM / HTP memory), builds the video UNet from the selected SD1.5
      * model + the motion module on first use, compiles it for the HTP (cached), generates 8 frames
-     * at 256 px in 4 steps and saves an MP4. Logs time and memory of every stage.
+     * at 512 px in 8 steps and saves an MP4. Logs time and memory of every stage.
      */
     /** Full log of one NPU video test in Download/llamaimage (the in-app log keeps only the tail). */
     private volatile java.io.Writer vLogFile;
@@ -2650,7 +2652,7 @@ public class MainActivity extends Activity {
                     appendLogUi("NPU 動画: セッション準備 " + (SystemClock.elapsedRealtime() - t2) / 1000 + "s（"
                             + vp.frames + " コマ " + vp.size + "px）/ " + memInfo());
                     seed = seed0 >= 0 ? seed0 : (new java.util.Random().nextLong() & 0x7fffffffL);
-                    final int steps = 4;
+                    final int steps = com.micklab.llamaimage.npu.NpuVideoAssets.STEPS;
                     t3 = SystemClock.elapsedRealtime();
                     frames = vp.generate(prompt, steps, seed,
                             new com.micklab.llamaimage.npu.NpuVideoPipeline.Listener() {
@@ -2693,17 +2695,16 @@ public class MainActivity extends Activity {
                 });
                 uri = publishVideo(tmp, seed);
                 appendLogUi("NPU 動画: seed " + seed + "、prompt \"" + prompt + "\"");
-                // Accuracy of the NPU vs the CPU, part by part (test build: the 2026-11-28 device video
-                // was blotchy while the same ONNX files give a clean video on the CPU).
-                setStatusUi("NPU 動画: 精度診断中（NPU と CPU の比較、1〜2 分）…");
-                appendLogUi("NPU 動画: 精度診断（各パートの NPU 出力を CPU と比較。cos が 1 に近いほど一致）");
-                final com.micklab.llamaimage.npu.NpuVideoPipeline vpd = vp;
-                try {
-                    long td = SystemClock.elapsedRealtime();
-                    vpd.diagnose(prompt, seed, msg -> appendLogUi(msg));
-                    appendLogUi("NPU 動画: 精度診断 完了 " + (SystemClock.elapsedRealtime() - td) / 1000 + "s / " + memInfo());
-                } catch (Throwable dt) {
-                    appendLogUi("NPU 動画: 精度診断 失敗 — " + dt);
+                // The per-part NPU-vs-CPU check (vp.diagnose) is off: on 2026-11-29 every part matched
+                // (cos >= 0.9996) and the blotchy video was the LCM checkpoint, not the NPU. Set
+                // VIDEO_DIAGNOSE to run it again after a generation (adds ~50 s).
+                if (VIDEO_DIAGNOSE) {
+                    setStatusUi("NPU 動画: 精度診断中（NPU と CPU の比較、1〜2 分）…");
+                    try {
+                        vp.diagnose(prompt, seed, msg -> appendLogUi(msg));
+                    } catch (Throwable dt) {
+                        appendLogUi("NPU 動画: 精度診断 失敗 — " + dt);
+                    }
                 }
             } catch (Throwable t) {
                 error = t.getMessage() != null ? t.getMessage() : t.toString();
@@ -2961,7 +2962,7 @@ public class MainActivity extends Activity {
             vModeChainButton.setText((vAiMode ? "○ " : "● ") + "画像をつなぐ（従来）");
             vAiPanel.setVisibility(vAiMode ? View.VISIBLE : View.GONE);
             vChainPanel.setVisibility(vAiMode ? View.GONE : View.VISIBLE);
-            vAiPanel.setText("試験版: AnimateDiff-Lightning（8 コマ・256px・4 ステップ）を NPU で動かします。\n"
+            vAiPanel.setText("試験版: AnimateDiff-Lightning（8 コマ・512px・8 ステップ）を NPU で動かします。\n"
                     + "使い方: プロンプトを入力して「生成する」。8 コマ（約 1 秒）の動画を Movies/llamaimage に保存します。\n"
                     + "・初回だけ NPU 向け最適化に 1 時間以上かかります（画面をつけたまま、充電しながらがおすすめ）。"
                     + "2 回目以降は最適化済みデータを読むので、準備数十秒＋生成十数秒です。\n"
