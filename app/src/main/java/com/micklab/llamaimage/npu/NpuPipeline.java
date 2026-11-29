@@ -102,6 +102,15 @@ public final class NpuPipeline implements Closeable {
     }
 
     static OrtSession open(File model, Map<String, String> qnn, File cacheDir, Log log) throws OrtException {
+        return open(model, qnn, cacheDir, log, true);
+    }
+
+    /**
+     * @param recompile false: a cache that does not load throws instead of being deleted and
+     *                  recompiled (the video path: after many sessions the HTP can refuse a good
+     *                  context with 1007, and a reload of everything is the cure, not a recompile).
+     */
+    static OrtSession open(File model, Map<String, String> qnn, File cacheDir, Log log, boolean recompile) throws OrtException {
         String name = model.getName().replace(".onnx", "");
         long t0 = System.currentTimeMillis();
         if (qnn == null) {
@@ -116,6 +125,7 @@ public final class NpuPipeline implements Closeable {
                 log.log("NPU " + name + ": キャッシュから読込 " + (System.currentTimeMillis() - t0) + "ms");
                 return s;
             } catch (OrtException e) {
+                if (!recompile) throw e;
                 log.log("NPU " + name + ": キャッシュが使えないため再コンパイル (" + e.getMessage() + ")");
                 deleteContext(cacheDir, name);
             }

@@ -2597,57 +2597,75 @@ public class MainActivity extends Activity {
                 nm.ensureVideoBuilt(spec.id, file, spec.sha256, this::setStatusUi);
                 appendLogUi("NPU 動画: ファイル準備 " + (SystemClock.elapsedRealtime() - t1) / 1000 + "s / " + memInfo());
                 prefs().edit().putBoolean(PREFS_NPU_VIDEO_PENDING, true).commit();   // killed while compiling?
-                setStatusUi("NPU 動画: セッション準備中…");
-                long t2 = SystemClock.elapsedRealtime();
-                vcModelId = spec.id;
-                com.micklab.llamaimage.npu.NpuPipeline.compileLogInfo = true;
-                java.util.Set<String> failed = loadVideoFailed();
-                if (!failed.isEmpty()) appendLogUi("NPU 動画: 前回までに失敗したパート " + failed.size() + " 個は最後にもう一度試します: " + failed);
-                try {
-                    vp = nm.openVideo(spec.id, new com.micklab.llamaimage.npu.NpuPipeline.Log() {
-                        @Override public void log(String msg) {
-                            appendLogUi(msg + " / " + memInfo());
-                        }
+                java.util.List<byte[]> frames = null;
+                long seed = 0, t3 = 0;
+                for (int attempt = 0; ; attempt++) {
+                  try {
+                    // 1st attempt: a cache that won't load is NOT recompiled (it is good; the HTP is
+                    // out of resources after many sessions), everything is reloaded instead.
+                    com.micklab.llamaimage.npu.NpuVideoPipeline.recompileOnLoadFailure = attempt > 0;
+                    setStatusUi("NPU 動画: セッション準備中…");
+                    long t2 = SystemClock.elapsedRealtime();
+                    vcModelId = spec.id;
+                    com.micklab.llamaimage.npu.NpuPipeline.compileLogInfo = true;
+                    java.util.Set<String> failed = loadVideoFailed();
+                    if (!failed.isEmpty()) appendLogUi("NPU 動画: 前回までに失敗したパート " + failed.size() + " 個は最後にもう一度試します: " + failed);
+                    try {
+                        vp = nm.openVideo(spec.id, new com.micklab.llamaimage.npu.NpuPipeline.Log() {
+                            @Override public void log(String msg) {
+                                appendLogUi(msg + " / " + memInfo());
+                            }
 
-                        @Override public void stage(int index, int total, String name) {
-                            // on the worker, BEFORE the compile: survives a kill (next start marks it failed)
-                            if (name != null) prefs().edit().putString(PREFS_NPU_VIDEO_COMPILING, name).commit();
-                            else prefs().edit().remove(PREFS_NPU_VIDEO_COMPILING).commit();
-                            runOnUiThread(() -> vCompileStage(index, total, name));
-                        }
-                    }, failed);
-                } finally {
-                    com.micklab.llamaimage.npu.NpuPipeline.compileLogInfo = false;
-                    prefs().edit().remove(PREFS_NPU_VIDEO_COMPILING).commit();
-                    saveVideoFailed(failed);   // + parts whose compile threw
-                    runOnUiThread(() -> vCompileStage(0, 0, null));
+                            @Override public void stage(int index, int total, String name) {
+                                // on the worker, BEFORE the compile: survives a kill (next start marks it failed)
+                                if (name != null) prefs().edit().putString(PREFS_NPU_VIDEO_COMPILING, name).commit();
+                                else prefs().edit().remove(PREFS_NPU_VIDEO_COMPILING).commit();
+                                runOnUiThread(() -> vCompileStage(index, total, name));
+                            }
+                        }, failed);
+                    } finally {
+                        com.micklab.llamaimage.npu.NpuPipeline.compileLogInfo = false;
+                        prefs().edit().remove(PREFS_NPU_VIDEO_COMPILING).commit();
+                        saveVideoFailed(failed);   // + parts whose compile threw
+                        runOnUiThread(() -> vCompileStage(0, 0, null));
+                    }
+                    prefs().edit().putBoolean(PREFS_NPU_VIDEO_PENDING, false).commit();
+                    appendLogUi("NPU 動画: セッション準備 " + (SystemClock.elapsedRealtime() - t2) / 1000 + "s（"
+                            + vp.frames + " コマ " + vp.size + "px）/ " + memInfo());
+                    seed = seed0 >= 0 ? seed0 : (new java.util.Random().nextLong() & 0x7fffffffL);
+                    final int steps = 4;
+                    t3 = SystemClock.elapsedRealtime();
+                    frames = vp.generate(prompt, steps, seed,
+                            new com.micklab.llamaimage.npu.NpuVideoPipeline.Listener() {
+                                @Override public void onStep(int step, int n, long ms) {
+                                    appendLogUi("NPU 動画: ステップ " + step + "/" + n + " " + ms + "ms");
+                                    setStatusUi("NPU 動画: ステップ " + step + "/" + n + "（" + ms / 1000.0 + "s）");
+                                }
+
+                                @Override public boolean isCancelled() {
+                                    return manager.isCancelRequested();
+                                }
+                            });
+                    break;
+                  } catch (Exception ex) {
+                    String m = String.valueOf(ex.getMessage());
+                    boolean transientNpu = m.contains("SSR") || m.contains("1007");
+                    if (attempt > 0 || !transientNpu || manager.isCancelRequested()) throw ex;
+                    appendLogUi("NPU 動画: NPU が一時的に失敗しました（" + (m.contains("SSR") ? "SSR" : "1007")
+                            + "）。すべて閉じて読み込み直します / " + memInfo());
+                    if (vp != null) { vp.close(); vp = null; }
+                    prefs().edit().putBoolean(PREFS_NPU_VIDEO_PENDING, true).commit();
+                    System.gc();
+                    Thread.sleep(3000);
+                  }
                 }
-                prefs().edit().putBoolean(PREFS_NPU_VIDEO_PENDING, false).commit();
-                appendLogUi("NPU 動画: セッション準備 " + (SystemClock.elapsedRealtime() - t2) / 1000 + "s（"
-                        + vp.frames + " コマ " + vp.size + "px）/ " + memInfo());
-                final long seed = seed0 >= 0 ? seed0 : (new java.util.Random().nextLong() & 0x7fffffffL);
-                final int steps = 4;
-                final long t3 = SystemClock.elapsedRealtime();
-                java.util.List<byte[]> frames = vp.generate(prompt, steps, seed,
-                        new com.micklab.llamaimage.npu.NpuVideoPipeline.Listener() {
-                            @Override public void onStep(int step, int n, long ms) {
-                                appendLogUi("NPU 動画: ステップ " + step + "/" + n + " " + ms + "ms");
-                                setStatusUi("NPU 動画: ステップ " + step + "/" + n + "（" + ms / 1000.0 + "s）");
-                            }
-
-                            @Override public boolean isCancelled() {
-                                return manager.isCancelRequested();
-                            }
-                        });
                 if (frames == null) throw new IOException("中止しました");
                 appendLogUi("NPU 動画: 生成+デコード " + (SystemClock.elapsedRealtime() - t3) / 1000.0 + "s / " + memInfo());
                 Bitmap last = null;
                 try (VideoEncoder enc = new VideoEncoder(tmp, vp.size, vp.size, fps)) {
-                    for (int loop = 0; loop < 3; loop++) {          // 8 frames is short: play it 3 times
-                        for (byte[] f : frames) {
-                            last = rgbToBitmap(f, vp.size, vp.size);
-                            enc.addFrame(last);
-                        }
+                    for (byte[] f : frames) {                       // as generated: no repeat
+                        last = rgbToBitmap(f, vp.size, vp.size);
+                        enc.addFrame(last);
                     }
                     enc.finish();
                 }

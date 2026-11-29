@@ -51,6 +51,9 @@ public final class NpuVideoPipeline implements Closeable {
      * @param baseDir  the image NPU model dir (text_encoder.onnx + tokenizer files)
      * @param videoDir vunet_*.onnx (+ .weights) and taesd_decoder_video.onnx
      */
+    /** Set false for a first attempt: a cached context that does not load then throws (see NpuPipeline.open). */
+    public static volatile boolean recompileOnLoadFailure = true;
+
     public NpuVideoPipeline(File baseDir, File videoDir, Map<String, String> qnnOptions, File cacheDir,
                             NpuPipeline.Log log) throws IOException {
         this(baseDir, videoDir, qnnOptions, cacheDir, log, new java.util.HashSet<>());
@@ -100,7 +103,7 @@ public final class NpuVideoPipeline implements Closeable {
             for (int i = 0; i < parts.length; i++) {              // pass 2: open from the cache
                 File model = new File(videoDir, parts[i] + ".onnx");
                 if (unet[i] == null) unet[i] = qnnOptions == null ? cpuSession(model)   // JVM test
-                        : NpuPipeline.open(model, qnnOptions, cacheDir, log);
+                        : NpuPipeline.open(model, qnnOptions, cacheDir, log, recompileOnLoadFailure);
             }
             te = cpuSession(new File(baseDir, "text_encoder.onnx"));
             dec = cpuSession(new File(videoDir, "taesd_decoder_video.onnx"));
