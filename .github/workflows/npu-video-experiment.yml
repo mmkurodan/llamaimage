@@ -19,14 +19,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {name: base,      score: '134217728', elem: '20971520'}
-          - {name: score33M,  score: '33554432',  elem: '20971520'}
-          - {name: score8M,   score: '8388608',   elem: '20971520'}
-          - {name: s8M_e5M,   score: '8388608',   elem: '5242880'}
+          - {name: layers, score: '134217728', elem: '20971520', budget: '0'}
     env:
       NPU_SCORE_LIMIT: ${{ matrix.score }}
       NPU_ELEM_LIMIT: ${{ matrix.elem }}
-      PARTS: ${{ inputs.parts || 'unet_0,unet_17' }}
+      PARTS: ${{ inputs.parts || '' }}
     steps:
       - uses: actions/checkout@v4.2.2
       - uses: actions/setup-python@v5
@@ -47,7 +44,7 @@ jobs:
       - name: Export the selected parts
         run: |
           python -u scripts/npu-video/animatediff_probe.py --checkpoint ck/ar181.safetensors --adapter ck/adl4.safetensors \
-            --out vmodels --frames 8 --size 512 --budget-mb 450 --only "$PARTS" 2>&1 | grep -v '^\s*$' | grep '\[probe\]' | tail -20
+            --out vmodels --frames 8 --size 512 --budget-mb ${{ matrix.budget }} --only "$PARTS" --export-only 2>&1 | grep -v '^\s*$' | grep '\[probe\]' | tail -80
       - name: Offline HTP compile
         run: |
-          python -u scripts/npu-video/qnn_offline_check.py --models vmodels --templates vmodels --parts "$PARTS" --out out --quiet 2>&1 | tail -8
+          python -u scripts/npu-video/qnn_offline_check.py --models vmodels --templates vmodels --parts "$PARTS" --out out --quiet 2>&1 | grep -A80 SUMMARY

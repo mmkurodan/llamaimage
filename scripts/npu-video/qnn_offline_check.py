@@ -58,7 +58,7 @@ def main():
     print("onnxruntime", ort.__version__, "onnxruntime-qnn", qnn.__version__, opts, flush=True)
     src = a.models or a.templates
     parts = [p for p in a.parts.split(",") if p] or sorted(
-        {f.split(".")[0] for f in os.listdir(src) if f.startswith("vunet_") and f.endswith(".onnx")},
+        {f.split(".")[0] for f in os.listdir(src) if f.startswith(("unet_", "vunet_")) and f.endswith(".onnx")},
         key=lambda s: int(s.split("_")[1]))
     results = {}
     for p in parts:

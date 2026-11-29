@@ -90,6 +90,7 @@ def main():
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--skip-export", action="store_true")
     ap.add_argument("--only", default="", help="export only these parts (comma-separated), then stop")
+    ap.add_argument("--export-only", action="store_true", help="stop after the export")
     ap.add_argument("--budget-mb", type=float, default=adp.DEFAULT_BUDGET_MB,
                     help="max fp16 weights per part (layer granularity); 0 = one layer per part")
     a = ap.parse_args()
@@ -168,7 +169,7 @@ def main():
             del m
         if over:
             raise SystemExit(f"parts with tensors over the HTP limits: {over}")
-        if only:
+        if only or a.export_only:
             return
         # The part modules share the unet; mod.float()/half() round-trips fp16 weights exactly.
         # TAESD decoder for this latent size (run per frame on the CPU provider in the app).
