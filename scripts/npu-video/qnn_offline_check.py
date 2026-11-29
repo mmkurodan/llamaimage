@@ -45,7 +45,7 @@ def main():
     ap.add_argument("--models", help="dir of full .onnx parts (with weights) instead of templates")
     ap.add_argument("--parts", default="")
     ap.add_argument("--htp-arch", default="81")
-    ap.add_argument("--soc-model", default="")
+    ap.add_argument("--soc-model", default="SM8850")
     ap.add_argument("--out", default="qnn_check")
     ap.add_argument("--quiet", action="store_true")
     a = ap.parse_args()
