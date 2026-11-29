@@ -1,0 +1,55 @@
+name: NPU video offline HTP compile check
+
+# 端末なしで HTP（v81 = SM8850）向けのグラフ確定を試す。onnxruntime-qnn（x86-64 Linux）の HTP バックエンドは
+# DSP なしでグラフを準備できるので、端末の "Failed to finalize QNN graph" の理由（QNN のログ）をここで見る。
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: 'template release tag'
+        default: 'npu-video-v9'
+      parts:
+        description: 'comma-separated parts (empty = all)'
+        default: ''
+  push:
+    paths:
+      - 'scripts/npu-video/qnn_offline_check.py'
+      - '.github/workflows/npu-video-qnn-check.yml'
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    env:
+      RELEASE: ${{ inputs.release || 'npu-video-v9' }}
+      PARTS: ${{ inputs.parts || '' }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4.2.2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Install
+        run: pip install onnxruntime-qnn==2.8.0 numpy
+      - name: Templates
+        run: |
+          mkdir -p tpl
+          gh release download "$RELEASE" -D tpl -p 'vunet_*'
+          ls tpl | head
+      - name: Compile each part for HTP v81
+        run: |
+          set -o pipefail
+          python -u scripts/npu-video/qnn_offline_check.py --templates tpl --parts "$PARTS" --out out 2>&1 | tee qnn.log
+      - name: Errors
+        if: always()
+        run: |
+          grep -n '=====\|SUMMARY\|  vunet' qnn.log | head -100
+          echo ---- errors ----
+          grep -in 'error\|fail\|exceed\|not supported\|unsupported\|vtcm' qnn.log | grep -v 'disable_cpu_ep_fallback' | head -300
+      - uses: actions/upload-artifact@v4.6.2
+        if: always()
+        with:
+          name: qnn-check-log
+          path: |
+            qnn.log
+            out/results.json
