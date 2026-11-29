@@ -70,6 +70,24 @@ def patch_4d(unet):
     return n
 
 
+# HTP compile limits seen on the SM8850 (QNN "Failed to finalize QNN graph" beyond them, v8 at 512 px):
+# attention score MatMul/Softmax compiled up to [1,8,4096,4096] = 134M elements (image UNet), while
+# feed-forward / elementwise tensors compiled up to 21M (v7) and failed at 42M+. Big computations
+# are chunked so no tensor exceeds these (checked after export by tensor_size_report).
+ELEM_LIMIT = 8 * 1024 * 2560            # 21M elements
+SCORE_LIMIT = 8 * 4096 * 4096           # 134M elements
+
+
+def _chunks(total, per_item, limit):
+    """Split sizes of an axis of length `total` so that n * per_item <= limit."""
+    n = max(1, min(total, limit // max(1, per_item)))
+    out, left = [], total
+    while left > 0:
+        out.append(min(n, left))
+        left -= out[-1]
+    return out
+
+
 class TemporalElementwiseAttnProcessor:
     """Motion-module (temporal) self-attention on FRAME-MAJOR tokens [F, P, C] (see
     _temporal_forward_4d): the sequence is axis 0 (F = 8 frames), P = H*W pixels. No MatMul, no
@@ -90,14 +108,67 @@ class TemporalElementwiseAttnProcessor:
         q = (q * attn.scale).reshape(f, 1, p * hd, d)                   # [f, 1, ph, d]
         k = k.reshape(1, f, p * hd, d)                                  # [1, f, ph, d]
         v = v.reshape(1, f, p * hd, d)
-        s = (q * k).sum(dim=-1, keepdim=True)                           # [f, f, ph, 1]
-        w = torch.softmax(s, dim=1)
-        o = (w * v).sum(dim=1)                                          # [f, ph, d]
+        outs = []
+        sizes = _chunks(p * hd, f * f * d, ELEM_LIMIT)                  # [f, f, ph_c, d] <= limit
+        for qc, kc, vc in zip(q.split(sizes, 2), k.split(sizes, 2), v.split(sizes, 2)):
+            s = (qc * kc).sum(dim=-1, keepdim=True)                     # [f, f, ph_c, 1]
+            w = torch.softmax(s, dim=1)
+            outs.append((w * vc).sum(dim=1))                            # [f, ph_c, d]
+        o = outs[0] if len(outs) == 1 else torch.cat(outs, dim=1)
         o = o.reshape(f, p, inner)
         o = attn.to_out[1](attn.to_out[0](o))
         if attn.residual_connection:
             o = o + hidden_states
         return o / attn.rescale_output_factor
+
+
+def _ff_forward_chunked(self, hidden_states, *args, **kwargs):
+    """diffusers FeedForward over token chunks: [B, n_c, proj_out] <= ELEM_LIMIT (GEGLU proj is the
+    widest tensor: 8 x C)."""
+    b, n, _ = hidden_states.shape
+    width = max(m.out_features for m in self.modules() if isinstance(m, torch.nn.Linear))
+    sizes = _chunks(n, b * width, ELEM_LIMIT)
+    if len(sizes) == 1:
+        return self._orig_forward(hidden_states)
+    return torch.cat([self._orig_forward(x) for x in hidden_states.split(sizes, 1)], dim=1)
+
+
+def patch_feedforward(unet):
+    """Every diffusers FeedForward (spatial and motion transformers) -> token-chunked forward."""
+    import types
+    from diffusers.models.attention import FeedForward
+    n = 0
+    for mod in unet.modules():
+        if isinstance(mod, FeedForward) and not hasattr(mod, "_orig_forward"):
+            mod._orig_forward = mod.forward
+            mod.forward = types.MethodType(_ff_forward_chunked, mod)
+            n += 1
+    return n
+
+
+ELEMENTWISE_EXEMPT = {"MatMul", "Softmax"}   # attention scores: SCORE_LIMIT
+
+
+def tensor_size_report(path):
+    """Largest intermediate tensor of an exported part; returns violations of the HTP limits."""
+    import onnx
+    import numpy as np
+    from onnx import shape_inference
+    m = shape_inference.infer_shapes(onnx.load(path, load_external_data=False))
+    shp = {vi.name: [d.dim_value for d in vi.type.tensor_type.shape.dim] for vi in m.graph.value_info}
+    worst, bad = (0, None, None), []
+    for node in m.graph.node:
+        for o in node.output:
+            dims = shp.get(o)
+            if not dims or not all(dims):
+                continue
+            e = int(np.prod(dims))
+            lim = SCORE_LIMIT if node.op_type in ELEMENTWISE_EXEMPT else ELEM_LIMIT
+            if e > lim:
+                bad.append((node.op_type, dims))
+            if e > worst[0]:
+                worst = (e, node.op_type, dims)
+    return worst, bad
 
 
 def patch_temporal_attention(unet):
@@ -130,7 +201,14 @@ class PlainAttnProcessor:
         q = q.reshape(b, n, hd, d).transpose(1, 2) * attn.scale         # [b,h,n,d]
         k = k.reshape(b, m, hd, d).permute(0, 2, 3, 1)                  # [b,h,d,m]
         v = v.reshape(b, m, hd, d).transpose(1, 2)                      # [b,h,m,d]
-        o = torch.matmul(torch.softmax(torch.matmul(q, k), dim=-1), v)
+        # scores [b,h,n,m] <= SCORE_LIMIT: chunk the batch (frames), then the queries if needed
+        bs = _chunks(b, hd * n * m, SCORE_LIMIT)
+        rows = []
+        for qb, kb, vb in zip(q.split(bs), k.split(bs), v.split(bs)):
+            cols = [torch.matmul(torch.softmax(torch.matmul(qn, kb), dim=-1), vb)
+                    for qn in qb.split(_chunks(n, qb.shape[0] * hd * m, SCORE_LIMIT), 2)]
+            rows.append(cols[0] if len(cols) == 1 else torch.cat(cols, dim=2))
+        o = rows[0] if len(rows) == 1 else torch.cat(rows, dim=0)
         o = o.transpose(1, 2).reshape(b, n, inner)
         o = attn.to_out[1](attn.to_out[0](o))
         if attn.residual_connection:
@@ -150,13 +228,32 @@ class Layer:
         return sum(p.numel() * p.element_size() for m in self.mods for p in m.parameters()) / 1e6
 
 
+def _res_frames(r, h, skip, emb):
+    """ResNet block (skip concatenated first, up blocks) over frame chunks: at 64x64 the input
+    [8, 960, 64, 64] is 31M elements, over the HTP limit; frames are independent here."""
+    b = h.shape[0]
+    per = (h.shape[1] + (skip.shape[1] if skip is not None else 0)) * h.shape[2] * h.shape[3]
+    sizes = _chunks(b, per, ELEM_LIMIT)
+    if len(sizes) == 1:
+        x = h if skip is None else torch.cat([h, skip], dim=1)
+        return r(input_tensor=x, temb=emb)
+    outs = []
+    hs = h.split(sizes)
+    ss = skip.split(sizes) if skip is not None else [None] * len(sizes)
+    es = emb.split(sizes) if emb.shape[0] == b else [emb] * len(sizes)
+    for hc, sc, ec in zip(hs, ss, es):
+        x = hc if sc is None else torch.cat([hc, sc], dim=1)
+        outs.append(r(input_tensor=x, temb=ec))
+    return torch.cat(outs, dim=0)
+
+
 def layers(unet):
     """The UNet as a flat list of Layers (pre-processing is layer 0, conv_out the last)."""
     u = unet
     out = [Layer("pre", [u.time_proj, u.time_embedding, u.conv_in], None, push=True)]
 
     def res(r):
-        return lambda h, c: r(input_tensor=h, temb=c["emb"])
+        return lambda h, c: _res_frames(r, h, None, c["emb"])
 
     def att(a):
         return lambda h, c: a(h, encoder_hidden_states=c["ehs"], return_dict=False)[0]
@@ -184,7 +281,7 @@ def layers(unet):
         atts = getattr(b, "attentions", None) or [None] * len(b.resnets)
         for j, (r, a, m) in enumerate(zip(b.resnets, atts, b.motion_modules)):
             out.append(Layer(f"u{i}.res{j}", [r],
-                             lambda h, c, r=r: r(input_tensor=torch.cat([h, c["skip"]], dim=1), temb=c["emb"]),
+                             lambda h, c, r=r: _res_frames(r, h, c["skip"], c["emb"]),
                              pop=True))
             if a is not None:
                 out.append(Layer(f"u{i}.attn{j}", [a], att(a), needs_ehs=True))

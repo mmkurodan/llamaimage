@@ -115,6 +115,8 @@ def main():
         n = adp.patch_4d(unet)
         unet.set_attn_processor(adp.PlainAttnProcessor())   # ref above used diffusers' default (SDPA)
         n_t = adp.patch_temporal_attention(unet)             # motion modules: no batched MatMul
+        n_ff = adp.patch_feedforward(unet)                   # token-chunked FF (HTP tensor limit)
+        print(f"[probe] feed-forwards chunked: {n_ff}")
         print(f"[probe] temporal attentions rewritten without MatMul: {n_t}")
         x4 = xs[0].permute(1, 0, 2, 3).contiguous()                               # [F,4,h,w]
         _, chained = adp.run_chain(adp.parts(unet, tf, a.budget_mb), x4, ts, eh)
@@ -142,6 +144,7 @@ def main():
         import onnx
         # Each part: fp32 copy of just its modules -> export_onnx.export (fp32 trace, fp16 convert).
         args16, out16 = adp.run_chain(mods, x, t, ehs)
+        over = []
         for (name, mod, ins, outs, subs), pargs in zip(mods, args16):
             t1 = time.time()
             for sm in subs:
@@ -151,9 +154,16 @@ def main():
                 sm.half()
             fix_mixed_types.main_one(os.path.join(a.out, f"{name}.onnx"))
             m = onnx.load(os.path.join(a.out, f"{name}.onnx"), load_external_data=False)
+            worst, bad = adp.tensor_size_report(os.path.join(a.out, f"{name}.onnx"))
+            print(f"[probe] {name}: largest tensor {worst[1]} {worst[2]} ({worst[0] / 1e6:.0f}M)")
+            if bad:
+                over.append((name, bad[:5]))
+                print(f"[probe] {name}: OVER the HTP limits: {bad[:5]}")
             ops = collections.Counter(nd.op_type for nd in m.graph.node)
             print(f"[probe] {name}: export {time.time() - t1:.0f}s; ops {dict(ops.most_common())}")
             del m
+        if over:
+            raise SystemExit(f"parts with tensors over the HTP limits: {over}")
         # The part modules share the unet; mod.float()/half() round-trips fp16 weights exactly.
         # TAESD decoder for this latent size (run per frame on the CPU provider in the app).
         from diffusers import AutoencoderTiny
