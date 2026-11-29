@@ -287,12 +287,20 @@ public class MainActivity extends Activity {
                 String why = lastExitReason();
                 if (why != null) appendLog(why);
             }
-            if (part != null) {
+            int code = lastExitReasonCode();
+            // A force stop or an app update (USER_REQUESTED) says nothing about the part: only a
+            // watchdog end, a memory kill or a crash marks it (2026-11-29: an APK install during
+            // vunet_0 recorded it, and the next run compiled 20 parts only to refuse to start).
+            boolean blame = dog != null || code != android.app.ApplicationExitInfo.REASON_USER_REQUESTED;
+            if (part != null && !blame) {
+                appendLog("  → 強制停止・更新による終了のため、" + part + " は失敗として記録しません（次回はここから最適化を続けます）");
+            }
+            if (part != null && blame) {
                 java.util.Set<String> failed = loadVideoFailed();
                 failed.add(part);
                 saveVideoFailed(failed);
-                appendLog("  → " + part + " を「最適化できないパート」に記録しました。次回はこれを飛ばして残りを最適化します"
-                        + "（ボタンの長押しで記録を消去）");
+                appendLog("  → " + part + " を「最適化できないパート」に記録しました。次回は残りを先に最適化し、これは最後にもう一度試します"
+                        + "（「AI 動画モデル（NPU）」の長押しで記録を消去）");
             }
             reopenVideoLogAfterKill(part, dog);
         }
@@ -428,6 +436,19 @@ public class MainActivity extends Activity {
      * Why the previous process ended, as recorded by Android (API 30+): tells a low-memory kill
      * (lmkd) from a native crash in the QNN/HTP compiler. Null when unavailable.
      */
+    /** ApplicationExitInfo reason of the previous process, or -1 when unavailable. */
+    private int lastExitReasonCode() {
+        if (android.os.Build.VERSION.SDK_INT < 30) return -1;
+        try {
+            java.util.List<android.app.ApplicationExitInfo> list =
+                    ((android.app.ActivityManager) getSystemService(ACTIVITY_SERVICE))
+                            .getHistoricalProcessExitReasons(null, 0, 1);
+            return list.isEmpty() ? -1 : list.get(0).getReason();
+        } catch (Exception ex) {
+            return -1;
+        }
+    }
+
     private String lastExitReason() {
         if (android.os.Build.VERSION.SDK_INT < 30) return null;
         try {
@@ -2581,7 +2602,7 @@ public class MainActivity extends Activity {
                 vcModelId = spec.id;
                 com.micklab.llamaimage.npu.NpuPipeline.compileLogInfo = true;
                 java.util.Set<String> failed = loadVideoFailed();
-                if (!failed.isEmpty()) appendLogUi("NPU 動画: 前回までに失敗したパート " + failed.size() + " 個を飛ばします: " + failed);
+                if (!failed.isEmpty()) appendLogUi("NPU 動画: 前回までに失敗したパート " + failed.size() + " 個は最後にもう一度試します: " + failed);
                 try {
                     vp = nm.openVideo(spec.id, new com.micklab.llamaimage.npu.NpuPipeline.Log() {
                         @Override public void log(String msg) {

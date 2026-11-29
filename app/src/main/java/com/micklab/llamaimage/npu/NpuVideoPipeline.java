@@ -57,9 +57,9 @@ public final class NpuVideoPipeline implements Closeable {
     }
 
     /**
-     * @param failed parts known not to compile for the HTP (skipped; parts whose compile throws are
-     *               added). Every other part is still compiled and cached, so one run maps out all
-     *               problem parts; then this throws, naming them.
+     * @param failed parts that failed before (compiled LAST; parts that compile are removed, parts
+     *               whose compile throws are added). Every other part is still compiled and cached
+     *               first; if any part still fails, this throws, naming them.
      */
     public NpuVideoPipeline(File baseDir, File videoDir, Map<String, String> qnnOptions, File cacheDir,
                             NpuPipeline.Log log, java.util.Set<String> failed) throws IOException {
@@ -71,15 +71,20 @@ public final class NpuVideoPipeline implements Closeable {
         OrtSession te = null, dec = null;
         try {
             if (qnnOptions != null && cacheDir != null) {
-                for (int i = 0; i < parts.length; i++) {          // pass 1: compile + cache, one at a time
-                    if (NpuPipeline.contextFile(cacheDir, parts[i]).isFile()) continue;
-                    if (failed.contains(parts[i])) {
-                        log.log("NPU " + parts[i] + ": 前回失敗したため飛ばします");
-                        continue;
-                    }
+                // pass 1: compile + cache, one at a time. Parts that failed before go LAST (every
+                // part is needed, so skipping them only postpones the error; the others get cached
+                // first in case the retry ends the process again).
+                java.util.List<Integer> order = new java.util.ArrayList<>();
+                for (int i = 0; i < parts.length; i++) if (!failed.contains(parts[i])) order.add(i);
+                for (int i = 0; i < parts.length; i++) if (failed.contains(parts[i])) order.add(i);
+                java.util.Set<String> before = new java.util.HashSet<>(failed);
+                for (int i : order) {
+                    if (NpuPipeline.contextFile(cacheDir, parts[i]).isFile()) { failed.remove(parts[i]); continue; }
+                    if (before.contains(parts[i])) log.log("NPU " + parts[i] + ": 前回失敗したパートをもう一度最適化します");
                     log.stage(i + 1, parts.length, parts[i]);
                     try {
                         unet[i] = NpuPipeline.compile(new File(videoDir, parts[i] + ".onnx"), qnnOptions, cacheDir, log);
+                        failed.remove(parts[i]);
                     } catch (OrtException e) {
                         failed.add(parts[i]);
                         log.log("NPU " + parts[i] + ": 最適化に失敗 — " + e.getMessage());
