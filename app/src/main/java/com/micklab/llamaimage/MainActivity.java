@@ -2918,6 +2918,20 @@ public class MainActivity extends Activity {
                     if (msg.isEmpty() || msg.startsWith("---------")) continue;
                     vcOrtLine = msg;
                     persistLog("  ORT: " + msg);
+                    // Warnings/errors (e.g. why QNN could not finalize a graph) also go to the shared log.
+                    String lo = msg.toLowerCase(Locale.US);
+                    if (line.startsWith("E/") || line.startsWith("W/") || line.startsWith("F/")
+                            || lo.contains("fail") || lo.contains("error")) {
+                        java.io.Writer vl = vLogFile;
+                        if (vl != null) {
+                            try {
+                                vl.write(new SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date()) + "   ORT "
+                                        + line.charAt(0) + ": " + (msg.length() > 600 ? msg.substring(0, 600) + "…" : msg) + "\n");
+                                vl.flush();
+                            } catch (IOException | RuntimeException ignore) {
+                            }
+                        }
+                    }
                 }
             } catch (IOException ignore) {
             }
