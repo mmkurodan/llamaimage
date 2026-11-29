@@ -93,6 +93,9 @@ dependencies {
     // NPU backend: ONNX Runtime (MIT) with the QNN execution provider; pulls
     // com.qualcomm.qti:qnn-runtime (QTI AI Stack License — redistributable as part of this app).
     implementation 'com.microsoft.onnxruntime:onnxruntime-android-qnn:1.29.0'
+    // ORT 1.29 pulls QNN 2.42, whose HTP compiler fails to finalize the 512 px video UNet's 32x32/64x64
+    // parts ("Failed to finalize QNN graph"); QNN 2.52 prepares all 21 for SM8850 (offline CI check).
+    implementation 'com.qualcomm.qti:qnn-runtime:2.52.0'
     if (!prebuiltNative) {
         implementation project(':sdjni-fp16')
         implementation project(':sdjni-gpu')

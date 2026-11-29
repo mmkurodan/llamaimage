@@ -72,5 +72,5 @@ public final class NpuVideoAssets {
     static final String MOTION_SHA256 = "849e93641e2ae7dde37fb312747a5e8671920bddf5a8d27757ac7b1699571a96";
 
     /** Identifies the asset set; part of the "built" stamp so a new set rebuilds the video model. */
-    static final String VERSION = "npu-video-v9/32196fc5/8step";
+    static final String VERSION = "npu-video-v9/32196fc5/8step/qnn2.52";   // QNN change: recompile every part;
 }
