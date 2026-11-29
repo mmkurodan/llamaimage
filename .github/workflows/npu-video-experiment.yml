@@ -1,0 +1,53 @@
+name: NPU video chunking experiment (offline HTP compile memory)
+
+# 64x64 パートの HTP 最適化メモリ（端末で 6.7 GB / 強制終了）を下げる分け方を探す。指定パートだけ書き出し、
+# onnxruntime-qnn（x86-64, QNN 2.52, SM8850）で最適化してピーク RSS を測る。
+on:
+  workflow_dispatch:
+    inputs:
+      parts:
+        default: 'unet_0,unet_17'
+  push:
+    paths:
+      - '.github/workflows/npu-video-experiment.yml'
+
+jobs:
+  try:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: base,      score: '134217728', elem: '20971520'}
+          - {name: score33M,  score: '33554432',  elem: '20971520'}
+          - {name: score8M,   score: '8388608',   elem: '20971520'}
+          - {name: s8M_e5M,   score: '8388608',   elem: '5242880'}
+    env:
+      NPU_SCORE_LIMIT: ${{ matrix.score }}
+      NPU_ELEM_LIMIT: ${{ matrix.elem }}
+      PARTS: ${{ inputs.parts || 'unet_0,unet_17' }}
+    steps:
+      - uses: actions/checkout@v4.2.2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+      - name: Install
+        run: pip install -r scripts/npu-video/requirements.txt && pip install onnxruntime-qnn==2.8.0
+      - name: Download checkpoint + motion module
+        run: |
+          set -e
+          mkdir -p ck
+          curl -fsSL -o ck/ar181.safetensors "https://huggingface.co/Lykon/AbsoluteReality/resolve/df7c3efce8f54d02cf73a21fcecd908a0fde2898/AbsoluteReality_1.8.1_pruned.safetensors"
+          curl -fsSL -o ck/adl4.safetensors "https://huggingface.co/ByteDance/AnimateDiff-Lightning/resolve/027c893eec01df7330f5d4b733bc9485ee02e8b2/animatediff_lightning_4step_diffusers.safetensors"
+          echo "463d6a9fe8a4b56a4d69ef3692074c0617428dfd8e8f12f9efe3b1e9a71717ce  ck/ar181.safetensors" | sha256sum -c
+          echo "8f3330914edd8fc2ee5659e6944323858feb0ec21cc913789202d043f69b5e17  ck/adl4.safetensors" | sha256sum -c
+      - name: Export the selected parts
+        run: |
+          python -u scripts/npu-video/animatediff_probe.py --checkpoint ck/ar181.safetensors --adapter ck/adl4.safetensors \
+            --out vmodels --frames 8 --size 512 --budget-mb 450 --only "$PARTS" 2>&1 | grep -v '^\s*$' | grep '\[probe\]' | tail -20
+      - name: Offline HTP compile
+        run: |
+          python -u scripts/npu-video/qnn_offline_check.py --models vmodels --templates vmodels --parts "$PARTS" --out out --quiet 2>&1 | tail -8

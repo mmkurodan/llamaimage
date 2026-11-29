@@ -74,8 +74,8 @@ def patch_4d(unet):
 # attention score MatMul/Softmax compiled up to [1,8,4096,4096] = 134M elements (image UNet), while
 # feed-forward / elementwise tensors compiled up to 21M (v7) and failed at 42M+. Big computations
 # are chunked so no tensor exceeds these (checked after export by tensor_size_report).
-ELEM_LIMIT = 8 * 1024 * 2560            # 21M elements
-SCORE_LIMIT = 8 * 4096 * 4096           # 134M elements
+ELEM_LIMIT = int(os.environ.get("NPU_ELEM_LIMIT", 8 * 1024 * 2560))      # 21M elements
+SCORE_LIMIT = int(os.environ.get("NPU_SCORE_LIMIT", 8 * 4096 * 4096))   # 134M elements
 
 
 def _chunks(total, per_item, limit):
