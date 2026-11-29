@@ -56,10 +56,6 @@ def main():
     if a.soc_model:
         opts["soc_model"] = a.soc_model
     print("onnxruntime", ort.__version__, "onnxruntime-qnn", qnn.__version__, opts, flush=True)
-    ort.register_execution_provider_library("QNNExecutionProvider", qnn.get_library_path())
-    devs = [d for d in ort.get_ep_devices() if d.ep_name == "QNNExecutionProvider"]
-    print("QNN ep devices:", [(d.device.type, dict(d.ep_metadata), dict(d.device.metadata)) for d in devs], flush=True)
-
     src = a.models or a.templates
     parts = [p for p in a.parts.split(",") if p] or sorted(
         {f.split(".")[0] for f in os.listdir(src) if f.startswith("vunet_") and f.endswith(".onnx")},
@@ -68,25 +64,38 @@ def main():
     for p in parts:
         model = os.path.join(a.models, p + ".onnx") if a.models else fill_weights(a.templates, p, a.out)
         ctx = os.path.join(a.out, p + "_ctx.onnx")
-        so = session_options(ctx, not a.quiet)
+        res_file = os.path.join(a.out, p + ".result")
         t0 = time.time()
         print(f"===== {p}: compile", flush=True)
-        try:
-            if devs:
-                so.add_provider_for_devices(devs[:1], opts)
-                ort.InferenceSession(model, sess_options=so)
-            else:
-                ort.InferenceSession(model, sess_options=so, providers=[("QNNExecutionProvider", opts)])
-            results[p] = f"OK {time.time() - t0:.0f}s"
-        except Exception as e:
-            results[p] = f"FAIL {time.time() - t0:.0f}s {str(e)[:300]}"
+        pid = os.fork()   # one process per part: its peak RSS (wait4) = the compile's memory
+        if pid == 0:
+            code = 1
+            try:
+                ort.register_execution_provider_library("QNNExecutionProvider", qnn.get_library_path())
+                devs = [d for d in ort.get_ep_devices() if d.ep_name == "QNNExecutionProvider"]
+                so = session_options(ctx, not a.quiet)
+                if devs:
+                    so.add_provider_for_devices(devs[:1], opts)
+                    ort.InferenceSession(model, sess_options=so)
+                else:
+                    ort.InferenceSession(model, sess_options=so, providers=[("QNNExecutionProvider", opts)])
+                msg, code = "OK", 0
+            except Exception as e:
+                msg = "FAIL " + str(e)[:300]
+            open(res_file, "w").write(msg)
+            sys.stdout.flush()
+            os._exit(code)
+        _, status, ru = os.wait4(pid, 0)
+        msg = open(res_file).read() if os.path.exists(res_file) else f"CRASH status {status}"
+        results[p] = f"{msg.split(' ')[0]} {time.time() - t0:.0f}s peak {ru.ru_maxrss // 1024} MB" + (
+            "" if msg.startswith("OK") else " " + msg[5:])
         print(f"===== {p}: {results[p]}", flush=True)
-        if not a.models:
-            for f in (p + ".onnx", json.load(open(os.path.join(a.templates, p + ".map.json")))["weights_file"]):
-                try:
-                    os.remove(os.path.join(a.out, f))
-                except OSError:
-                    pass
+        for f in [p + ".result"] + ([] if a.models else
+                  [p + ".onnx", json.load(open(os.path.join(a.templates, p + ".map.json")))["weights_file"]]):
+            try:
+                os.remove(os.path.join(a.out, f))
+            except OSError:
+                pass
     print("\nSUMMARY")
     for p, r in results.items():
         print(f"  {p}: {r}")
