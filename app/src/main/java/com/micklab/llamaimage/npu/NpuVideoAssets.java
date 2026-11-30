@@ -3,7 +3,7 @@ package com.micklab.llamaimage.npu;
 /**
  * Files for the experimental NPU video path (AnimateDiff-Lightning): weightless templates + weight
  * maps of the video UNet (8 frames x 512 px, vunet_0..n-1) and a TAESD decoder for that
- * latent size, published with GitHub Release npu-video-v10 (scripts/npu-video, workflow
+ * latent size, published with GitHub Release npu-video-v11 (scripts/npu-video, workflow
  * "NPU video models"); the motion module itself comes from ByteDance's Hugging Face repo
  * (CreativeML OpenRAIL-M), pinned to a commit.
  */
@@ -11,18 +11,18 @@ public final class NpuVideoAssets {
     private NpuVideoAssets() {}
 
     public static final String BASE =
-            "https://github.com/mmkurodan/llamaimage/releases/download/npu-video-v10/";
+            "https://github.com/mmkurodan/llamaimage/releases/download/npu-video-v11/";
 
     /** {name, size, sha256} */
     static final Object[][] FILES = {
             {"vunet_0.map.json", 2980L, "00e7c87f33e719515b6ce9bc8ac247f5500486c5655c6d6dec4b82d3ce225539"},
             {"vunet_0.template.onnx", 12642L, "99fe04a408ddb79ec22debcc3dae073423e5ced044c9440726f9a3a3c2538e5d"},
-            {"vunet_1.map.json", 5494L, "84f302607a84b20ddb335019a75d347bce46497fc7905be014ab252b36de6515"},
-            {"vunet_1.template.onnx", 54998L, "e8eaab8508a0c6f3abe915939578cb37eca58f4e15194d60e95ae0937eec09f2"},
+            {"vunet_1.map.json", 5494L, "2e0650301c6a68971fb248201cf707f4d32453e9aed4af73efce3bcaa3798fff"},
+            {"vunet_1.template.onnx", 27398L, "ae4562456ae2da620fce17a2bdd5f05a03afa12e4a19e0a4d1beaadc08c30875"},
             {"vunet_2.map.json", 7336L, "a709d7fef404071571221b9fe96446cb97fd597633b5525c21b2632258718a31"},
             {"vunet_2.template.onnx", 68891L, "0203c985c7cceed9379273026910fadcfe7d2d09910a262e6652fe1f162e90d2"},
-            {"vunet_3.map.json", 5494L, "d2d27d9fc698a005015f6ecfa32a52fa5367da176352b876de4813614e392ed9"},
-            {"vunet_3.template.onnx", 54998L, "7e9fb971ded3cb1e012086f38a4a68a1587697f66cd5031a10b9e9bd4f6e0d1c"},
+            {"vunet_3.map.json", 5494L, "2705cf8f0cb04f3f2b74125a1b16813e3b3330e3f40a6644fb1ed3f8271a544c"},
+            {"vunet_3.template.onnx", 27398L, "77296bb064db6b89145108a29186ecd33721b47b08ee0a698018a4d3c77185cb"},
             {"vunet_4.map.json", 13587L, "ffa6a39c57df58fc03701cb615f804b322aedc087dc72f24d96ddd35f93133bc"},
             {"vunet_4.template.onnx", 103627L, "2536320d458ba1066674624933bd2c4f8a49986f860af2058bbf8196119543c8"},
             {"vunet_5.map.json", 12834L, "64534dc76697c72124d83d768b1b3fc67bc66794cc4f5d667fa09df1df3f3ea4"},
@@ -57,16 +57,16 @@ public final class NpuVideoAssets {
             {"vunet_19.template.onnx", 88923L, "47336865d3f38545ca4f64e354173964d19a28ee389f48ce3aa14e759b475fc5"},
             {"vunet_20.map.json", 8071L, "931232b1b7a903ec354a23c2718dc48a31fc94ec7394b2c8e31ed289c096e327"},
             {"vunet_20.template.onnx", 62557L, "c6a2d60d54fd15607b9751ed7cf27ed387cf6146e4ad352dedd293c7c8cc9cde"},
-            {"vunet_21.map.json", 5493L, "69d269a4d420b3616d4060b66576938f384114d630df56b91a4f23612494a546"},
-            {"vunet_21.template.onnx", 54977L, "038ad537700e3bf172c0add045f4fec685e010df9f388de8f69b6cadaeddc89c"},
+            {"vunet_21.map.json", 5493L, "971415b792584deb3f2d1605e9080c1d83c0cf70d53938a0410738a3047ecf38"},
+            {"vunet_21.template.onnx", 27389L, "5ca9a18c13f5e0941b6f1053132eb67a68997dcc0795b796f57d042d30c83649"},
             {"vunet_22.map.json", 7696L, "31e6bc4054092b042a2b578fb392c686b5983e5fc460481f1d58449d2248c5a9"},
             {"vunet_22.template.onnx", 69509L, "109f2c308e2d5966da9391159644238b575c9544211f9a8f96c1bf9fc6bfc347"},
-            {"vunet_23.map.json", 5519L, "a6fd59d65c05ab230c19f5ab692bdc6ca709c81ba68cdc15b6733867d57ff758"},
-            {"vunet_23.template.onnx", 54977L, "6687720b7dc55bf75887d6ba430c0845924336cf50b51258f45df188dab75776"},
+            {"vunet_23.map.json", 5519L, "746c1b7f7bce17be7b1bbf61ab238c632292c3508363f7159f670dd8978b087a"},
+            {"vunet_23.template.onnx", 27389L, "d2db6693142d7f2b308efe33bfc4c4f27c1b6727ecc58e0372f7f83afc540983"},
             {"vunet_24.map.json", 7696L, "f34820af2a0b150928c6228d50212edb207aa89c56764d9204bdbb43b63228d1"},
             {"vunet_24.template.onnx", 69509L, "023db33a3fcf2f9c6e2294665905343fa9ccc6ccf78c90007436acfe551e7380"},
-            {"vunet_25.map.json", 5519L, "6b29e94341f52deea817f5ce8b7e508b1e8bd1fbbf74f3a85ad3f843a1709b17"},
-            {"vunet_25.template.onnx", 54977L, "482267b41f9f65d84ec0621b0cedb538b429aba4faed1a07cde188994bea8a03"},
+            {"vunet_25.map.json", 5519L, "cb801b608e9d90c8dcc95b7464d60120c10ea864830dcf2bc98f8a82d76fb643"},
+            {"vunet_25.template.onnx", 27389L, "66a63dc929eda5e41d0cf77f8a0774ba2c32465a9b0f21bedff7d9808aec4207"},
             {"vunet_26.map.json", 5789L, "17fe0dce29de5f4a933e35c883a78ed3e7356c224017127594f60be87dc1696b"},
             {"vunet_26.template.onnx", 64057L, "3d2855cff76d2245e972cf6a2ed1e7a58418ca4744ad37c161b0e0c385dfbe6f"},
             {"taesd_decoder_video.onnx", 2468499L, "335b598519c237078228977673f6063fff3646ac65ae6555e0081716210379c1"},
@@ -84,5 +84,5 @@ public final class NpuVideoAssets {
     static final String MOTION_SHA256 = "849e93641e2ae7dde37fb312747a5e8671920bddf5a8d27757ac7b1699571a96";
 
     /** Identifies the asset set; part of the "built" stamp so a new set rebuilds the video model. */
-    static final String VERSION = "npu-video-v10/00e7c87f/8step/qnn2.52";
+    static final String VERSION = "npu-video-v11/00e7c87f/8step/qnn2.52";
 }
