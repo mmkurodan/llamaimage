@@ -39,6 +39,10 @@ public class NpuVideoJavaTest {
             List<byte[]> fr = new java.util.ArrayList<>();
             float[] x = vp.generateLatents(a[7], neg, cfg, steps, seed, null, 0, li);
             for (int f = 0; f < vp.frames; f++) fr.add(vp.decodeFrame(x, f));
+            try (java.io.DataOutputStream d = new java.io.DataOutputStream(new java.io.BufferedOutputStream(
+                    new java.io.FileOutputStream(new File(out, "latents.f32"))))) {   // little-endian float32 [frames,4,h,w]
+                for (float v : x) d.writeInt(Integer.reverseBytes(Float.floatToIntBits(v)));
+            }
             if (chain) {   // the app's next window: anchored on the last frame (motion 3 = start step steps/4)
                 float[] x2 = vp.generateLatents(a[7], steps, seed + 1, vp.frameLatent(x, vp.frames - 1), steps / 4, li);
                 for (int f = 1; f < vp.frames; f++) fr.add(vp.decodeFrame(x2, f));

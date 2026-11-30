@@ -9,6 +9,8 @@ on:
         default: 'arms wide open, smiling, looking forward, a woman in a mountain meadow'
       seed:
         default: '42'
+      suffix:
+        default: ', photo, natural colors, soft lighting, high quality, detailed'
       mode:
         description: 'chain or t2v'
         default: 'chain'
@@ -25,10 +27,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {name: plain, motion: animatediff_lightning_8step_diffusers.safetensors, steps: '8', suffix: '', cfg: '1'}
-          - {name: quality, motion: animatediff_lightning_8step_diffusers.safetensors, steps: '8', suffix: ', photo, natural colors, soft lighting, high quality, detailed', cfg: '1'}
-          - {name: cfg2, motion: animatediff_lightning_8step_diffusers.safetensors, steps: '8', suffix: '', cfg: '2'}
-          - {name: quality-cfg2, motion: animatediff_lightning_8step_diffusers.safetensors, steps: '8', suffix: ', photo, natural colors, soft lighting, high quality, detailed', cfg: '2'}
+          - {name: absolutereality, url: 'https://huggingface.co/Lykon/AbsoluteReality/resolve/df7c3efce8f54d02cf73a21fcecd908a0fde2898/AbsoluteReality_1.8.1_pruned.safetensors', sha: '463d6a9fe8a4b56a4d69ef3692074c0617428dfd8e8f12f9efe3b1e9a71717ce'}
+          - {name: photon, url: 'https://huggingface.co/sam749/Photon-v1/resolve/73bb8facb8576b69224315bfc77b14eb11b5591c/photon_v1.safetensors', sha: 'ec41bd2a8271acde4ae81cac004d9f3300e7fb0870eae8cbfe0bbc4ef8e27f91'}
+          - {name: juggernaut, url: 'https://huggingface.co/HyperX-Sentience/Juggernaut-Reborn/resolve/7431787c76a081f7b5fb3bc24d780478bd1e6344/juggernaut_reborn.safetensors', sha: '338b85bc4f7628bc42cce336242e79154a57c2a4360531436e97f7793568f18c'}
+          - {name: toonyou, url: 'https://huggingface.co/frankjoshua/toonyou_beta6/resolve/9bb5e1c5be60ab664ec80bff429126e0844ac9fe/toonyou_beta6.safetensors', sha: 'e8d456c42e12841e6036ab283f976bb8eff873b8ad6b893945863eed4f80db33'}
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
@@ -43,9 +45,9 @@ jobs:
         run: |
           set -e
           mkdir -p ck vt jt/lib jt/base jt/classes
-          curl -fsSL -o ck/ar181.safetensors "https://huggingface.co/Lykon/AbsoluteReality/resolve/df7c3efce8f54d02cf73a21fcecd908a0fde2898/AbsoluteReality_1.8.1_pruned.safetensors"
-          echo "463d6a9fe8a4b56a4d69ef3692074c0617428dfd8e8f12f9efe3b1e9a71717ce  ck/ar181.safetensors" | sha256sum -c
-          curl -fsSL -o ck/motion.safetensors "https://huggingface.co/ByteDance/AnimateDiff-Lightning/resolve/027c893eec01df7330f5d4b733bc9485ee02e8b2/${{ matrix.motion }}"
+          curl -fsSL -o ck/base.safetensors "${{ matrix.url }}"
+          echo "${{ matrix.sha }}  ck/base.safetensors" | sha256sum -c
+          curl -fsSL -o ck/motion.safetensors "https://huggingface.co/ByteDance/AnimateDiff-Lightning/resolve/027c893eec01df7330f5d4b733bc9485ee02e8b2/animatediff_lightning_8step_diffusers.safetensors"
           gh release download npu-video-v11 -D vt -p 'vunet_*' -p 'taesd_decoder_video.onnx'
           curl -fsSL -o jt/lib/onnxruntime.jar https://repo1.maven.org/maven2/com/microsoft/onnxruntime/onnxruntime/1.24.3/onnxruntime-1.24.3.jar
           curl -fsSL -o jt/lib/json.jar https://repo1.maven.org/maven2/org/json/json/20260814/json-20260814.jar
@@ -57,11 +59,21 @@ jobs:
           set -e
           javac -d jt/classes -cp "jt/lib/*" $(find app/src/main/java/com/micklab/llamaimage/npu scripts/npu-video/java-test -name '*.java' ! -name NpuManager.java ! -name NpuAssets.java)
           java -Xmx6g -cp "jt/classes:jt/lib/*" com.micklab.llamaimage.npu.NpuVideoJavaTest vt jt/base \
-            ck/ar181.safetensors ck/motion.safetensors jt/out - vt/taesd_decoder_video.onnx \
-            "${{ inputs.prompt || 'arms wide open, smiling, looking forward, a woman in a mountain meadow' }}${{ matrix.suffix }}" ${{ matrix.steps }} \
-            ${{ inputs.mode || 'chain' }} ${{ inputs.seed || '42' }} ${{ matrix.cfg }} \
+            ck/base.safetensors ck/motion.safetensors jt/out - vt/taesd_decoder_video.onnx \
+            "${{ inputs.prompt || 'arms wide open, smiling, looking forward, a woman in a mountain meadow' }}${{ inputs.suffix }}" 8 \
+            ${{ inputs.mode || 'chain' }} ${{ inputs.seed || '42' }} 1 \
             "oversaturated, posterized, high contrast, neon colors, lowres, worst quality, low quality, text, watermark, deformed"
           mkdir -p sheet && cp jt/out/java_sheet.png sheet/java_sheet_${{ matrix.name }}.png
+      - uses: actions/setup-python@v5
+        if: ${{ inputs.mode == 't2v' }}
+        with:
+          python-version: '3.13'
+      - name: Full VAE decode of the same latents
+        if: ${{ inputs.mode == 't2v' }}
+        run: |
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install diffusers transformers safetensors accelerate pillow numpy
+          python scripts/npu-video/vae_sheet.py ck/base.safetensors jt/out/latents.f32 sheet/vae_sheet_${{ matrix.name }}.png
       - uses: actions/upload-artifact@v4.6.2
         with:
           name: java-ref-${{ matrix.name }}
