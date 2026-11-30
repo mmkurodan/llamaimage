@@ -17,6 +17,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(1, os.path.join(HERE, "..", "npu"))
 from make_video_template import MOTION_PREFIX, video_name  # noqa: E402
+import ort_chain  # noqa: E402
 
 
 def template_names(templates):
@@ -77,7 +78,7 @@ def run(out, names):
            "timestep": np.array([749.0], np.float32),
            "encoder_hidden_states": (rng.standard_normal((1, 77, 768)) * 0.5).astype(np.float32)}
     for s in sess:
-        outs = s.run(None, {i.name: env[i.name] for i in s.get_inputs()})
+        outs = ort_chain.run_session(s, env)
         env.update({o.name: v for o, v in zip(s.get_outputs(), outs)})
     eps = env["noise_pred"]
     print(f"[run] sample {shape} -> noise_pred {list(eps.shape)} std={eps.std():.4f} "

@@ -24,6 +24,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(1, os.path.join(HERE, "..", "npu"))
 import animatediff_parts as adp  # noqa: E402
+import ort_chain  # noqa: E402
 import export_onnx  # noqa: E402
 import fix_mixed_types  # noqa: E402
 
@@ -154,7 +155,7 @@ def main():
             t1 = time.time()
             for sm in subs:
                 sm.float()
-            export_onnx.export(mod, tuple(p.float() for p in pargs), os.path.join(a.out, f"{name}.onnx"), ins, outs)
+            export_onnx.export(mod, tuple(p.float() for p in adp.export_args(mod, pargs, F)), os.path.join(a.out, f"{name}.onnx"), ins, outs)
             for sm in subs:
                 sm.half()
             fix_mixed_types.main_one(os.path.join(a.out, f"{name}.onnx"))
@@ -213,7 +214,7 @@ def run_onnx(sess, names, sample, timestep, hidden):
     env = {"sample": sample, "timestep": timestep.astype(np.float32), "encoder_hidden_states": hidden}
     for nm in names:
         s = sess[nm]
-        outs = s.run(None, {i.name: env[i.name] for i in s.get_inputs()})
+        outs = ort_chain.run_session(s, env)
         env.update({o.name: v for o, v in zip(s.get_outputs(), outs)})
     return env["noise_pred"]
 

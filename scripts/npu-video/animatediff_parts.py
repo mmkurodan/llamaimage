@@ -349,6 +349,9 @@ class Part(torch.nn.Module):
         self.skips_in = sorted(L.skip for L in mine if L.pop and L.skip not in pushed_here)
         self.skips_out = sorted(j for j in pushed_here if j in popped_later)
         self.ehs = any(L.needs_ehs for L in mine)
+        # Isolated 64x64 spatial transformers are exported for ONE frame and run once per frame
+        # (frames are independent there): the all-frames graph crashed the device's HTP compiler.
+        self.per_frame = bool(mine) and all(_isolated(L) for L in mine)
         later_emb = last < len(lays)
         if first == 0:
             self.input_names = ["sample", "timestep"] + (["encoder_hidden_states"] if self.ehs else [])
@@ -366,6 +369,8 @@ class Part(torch.nn.Module):
     def forward(self, *args):
         u, f = self.unet, self.frames
         a = dict(zip(self.input_names, args))
+        if self.per_frame:
+            f = int(args[0].shape[0])        # 1 when exported; any batch of frames in PyTorch
         c = {"frames": f, "ehs": a["encoder_hidden_states"].expand(f, -1, -1) if self.ehs else None}
         skips = {j: a[f"r{j}"] for j in self.skips_in}
         if self.first == 0:
@@ -404,6 +409,13 @@ def describe(unet, budget_mb=DEFAULT_BUDGET_MB):
     lays = layers(unet)
     return [(f"unet_{k}", lays[a].name, lays[b - 1].name, round(sum(L.mb() for L in lays[a:b])))
             for k, (a, b) in enumerate(group(lays, budget_mb))]
+
+
+def export_args(mod, args, frames):
+    """The example inputs a part is exported with: one frame for a per-frame part."""
+    if not getattr(mod, "per_frame", False):
+        return args
+    return tuple(x[:1] if x.dim() == 4 and x.shape[0] == frames else x for x in args)
 
 
 def run_chain(mods, sample, timestep, hidden):

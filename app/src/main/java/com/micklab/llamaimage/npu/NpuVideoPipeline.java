@@ -202,7 +202,7 @@ public final class NpuVideoPipeline implements Closeable {
 
     private float[] unet(float[] sample, float t, float[] hidden) throws OrtException {
         Map<String, OnnxTensor> vals = new HashMap<>();
-        List<OrtSession.Result> results = new ArrayList<>();
+        List<AutoCloseable> results = new ArrayList<>();
         try {
             vals.put("sample", OnnxTensor.createTensor(env, FloatBuffer.wrap(sample), new long[]{frames, 4, latent, latent}));
             vals.put("timestep", OnnxTensor.createTensor(env, FloatBuffer.wrap(new float[]{t}), new long[]{1}));
@@ -215,9 +215,7 @@ public final class NpuVideoPipeline implements Closeable {
                     if (v == null) throw new IllegalStateException(parts[p] + ": 入力 " + name + " がありません");
                     in.put(name, v);
                 }
-                OrtSession.Result r = NpuPipeline.run(unet[p], parts[p], in);
-                results.add(r);
-                for (Map.Entry<String, ai.onnxruntime.OnnxValue> e : r) vals.put(e.getKey(), (OnnxTensor) e.getValue());
+                vals.putAll(runPart(p, in, results));
             }
             OnnxTensor out = vals.get("noise_pred");
             if (out == null) throw new IllegalStateException("noise_pred がありません");
@@ -226,12 +224,102 @@ public final class NpuVideoPipeline implements Closeable {
             fb.get(eps);
             return eps;
         } finally {
-            for (OrtSession.Result r : results) r.close();
+            for (AutoCloseable r : results) closeQuietly(r);
             for (String name : new String[]{"sample", "timestep", "encoder_hidden_states"}) {
                 OnnxTensor v = vals.get(name);
                 if (v != null) v.close();
             }
         }
+    }
+
+    private static void closeQuietly(AutoCloseable c) {
+        try {
+            c.close();
+        } catch (Exception ignore) {
+        }
+    }
+
+    /**
+     * True for a part exported for ONE frame (the 64x64 spatial transformers: compiling them for
+     * all frames at once crashed the HTP compiler on the device); it is run once per frame.
+     */
+    private boolean perFrame(OrtSession s) throws OrtException {
+        if (frames <= 1) return false;
+        for (Map.Entry<String, ai.onnxruntime.NodeInfo> e : s.getInputInfo().entrySet()) {
+            if (e.getKey().equals("encoder_hidden_states")) continue;
+            long[] sh = ((ai.onnxruntime.TensorInfo) e.getValue().getInfo()).getShape();
+            return sh.length == 4 && sh[0] == 1;
+        }
+        return false;
+    }
+
+    /** Runs part {@code p}; everything it returns is added to {@code owned} (closed by the caller). */
+    private Map<String, OnnxTensor> runPart(int p, Map<String, OnnxTensor> in, List<AutoCloseable> owned)
+            throws OrtException {
+        return runPart(unet[p], parts[p], in, owned);
+    }
+
+    private Map<String, OnnxTensor> runPart(OrtSession session, String name, Map<String, OnnxTensor> in,
+                                            List<AutoCloseable> owned) throws OrtException {
+        Map<String, OnnxTensor> out = new HashMap<>();
+        if (!perFrame(session)) {
+            OrtSession.Result r = NpuPipeline.run(session, name, in);
+            owned.add(r);
+            for (Map.Entry<String, ai.onnxruntime.OnnxValue> e : r) out.put(e.getKey(), (OnnxTensor) e.getValue());
+            return out;
+        }
+        Map<String, float[]> whole = new HashMap<>();
+        Map<String, long[]> shapes = new HashMap<>();
+        Map<String, FloatBuffer> src = new HashMap<>();   // getFloatBuffer() copies: once per input
+        for (Map.Entry<String, OnnxTensor> e : in.entrySet()) {
+            if (!e.getKey().equals("encoder_hidden_states") && e.getValue().getInfo().getShape()[0] == frames)
+                src.put(e.getKey(), e.getValue().getFloatBuffer());
+        }
+        for (int f = 0; f < frames; f++) {
+            Map<String, OnnxTensor> one = new HashMap<>();
+            List<OnnxTensor> made = new ArrayList<>();
+            try {
+                for (Map.Entry<String, OnnxTensor> e : in.entrySet()) {
+                    OnnxTensor v = e.getValue();
+                    FloatBuffer fb = src.get(e.getKey());
+                    if (fb == null) { one.put(e.getKey(), v); continue; }
+                    long[] sh = v.getInfo().getShape();
+                    int per = fb.capacity() / frames;
+                    float[] a = new float[per];
+                    fb.position(f * per);
+                    fb.get(a);
+                    long[] s1 = sh.clone();
+                    s1[0] = 1;
+                    OnnxTensor t = OnnxTensor.createTensor(env, FloatBuffer.wrap(a), s1);
+                    made.add(t);
+                    one.put(e.getKey(), t);
+                }
+                try (OrtSession.Result r = NpuPipeline.run(session, name, one)) {
+                    for (Map.Entry<String, ai.onnxruntime.OnnxValue> e : r) {
+                        OnnxTensor t = (OnnxTensor) e.getValue();
+                        FloatBuffer fb = t.getFloatBuffer();
+                        int per = fb.remaining();
+                        float[] w = whole.get(e.getKey());
+                        if (w == null) {
+                            w = new float[per * frames];
+                            whole.put(e.getKey(), w);
+                            long[] sh = t.getInfo().getShape().clone();
+                            sh[0] = frames;
+                            shapes.put(e.getKey(), sh);
+                        }
+                        fb.get(w, f * per, per);
+                    }
+                }
+            } finally {
+                for (OnnxTensor t : made) t.close();
+            }
+        }
+        for (Map.Entry<String, float[]> e : whole.entrySet()) {
+            OnnxTensor t = OnnxTensor.createTensor(env, FloatBuffer.wrap(e.getValue()), shapes.get(e.getKey()));
+            owned.add(t);
+            out.put(e.getKey(), t);
+        }
+        return out;
     }
 
     /**
@@ -254,7 +342,7 @@ public final class NpuVideoPipeline implements Closeable {
         float scale = (float) (1.0 / Math.sqrt(s0 * s0 + 1.0));
         for (int i = 0; i < n; i++) x[i] = (float) (rng.nextGaussian() * s0) * scale;
         Map<String, OnnxTensor> vals = new HashMap<>();
-        List<OrtSession.Result> results = new ArrayList<>();
+        List<AutoCloseable> results = new ArrayList<>();
         try {
             vals.put("sample", OnnxTensor.createTensor(env, FloatBuffer.wrap(x), new long[]{frames, 4, latent, latent}));
             vals.put("timestep", OnnxTensor.createTensor(env, FloatBuffer.wrap(new float[]{t}), new long[]{1}));
@@ -264,15 +352,15 @@ public final class NpuVideoPipeline implements Closeable {
                 Map<String, OnnxTensor> in = new HashMap<>();
                 for (String name : unet[p].getInputNames()) in.put(name, vals.get(name));
                 long t0 = System.currentTimeMillis();
-                OrtSession.Result rn = NpuPipeline.run(unet[p], parts[p], in);
+                Map<String, OnnxTensor> rn = runPart(p, in, results);
                 long tn = System.currentTimeMillis() - t0;
-                results.add(rn);
                 StringBuilder sb = new StringBuilder("診断 " + parts[p] + "（NPU " + tn + "ms）:");
-                try (OrtSession cpu = cpuSession(new File(videoDir, parts[p] + ".onnx"));
-                     OrtSession.Result rc = cpu.run(in)) {
-                    for (Map.Entry<String, ai.onnxruntime.OnnxValue> e : rn) {
-                        float[] a = buf(((OnnxTensor) e.getValue()).getFloatBuffer());
-                        float[] b = buf(((OnnxTensor) rc.get(e.getKey()).get()).getFloatBuffer());
+                List<AutoCloseable> cpuOwned = new ArrayList<>();
+                try (OrtSession cpu = cpuSession(new File(videoDir, parts[p] + ".onnx"))) {
+                    Map<String, OnnxTensor> rc = runPart(cpu, parts[p] + "(CPU)", in, cpuOwned);
+                    for (Map.Entry<String, OnnxTensor> e : rn.entrySet()) {
+                        float[] a = buf(e.getValue().getFloatBuffer());
+                        float[] b = buf(rc.get(e.getKey()).getFloatBuffer());
                         double dot = 0, na = 0, nb = 0, md = 0, mb = 0;
                         int bad = 0;
                         for (int i = 0; i < a.length; i++) {
@@ -286,12 +374,14 @@ public final class NpuVideoPipeline implements Closeable {
                         sb.append(String.format(java.util.Locale.US, " %s cos %.5f maxdiff %.3g max|cpu| %.3g%s",
                                 e.getKey(), dot / Math.sqrt(na * nb + 1e-30), md, mb, bad > 0 ? " 非有限 " + bad : ""));
                     }
+                } finally {
+                    for (AutoCloseable c : cpuOwned) closeQuietly(c);
                 }
                 log.log(sb.toString());
-                for (Map.Entry<String, ai.onnxruntime.OnnxValue> e : rn) vals.put(e.getKey(), (OnnxTensor) e.getValue());
+                vals.putAll(rn);
             }
         } finally {
-            for (OrtSession.Result r : results) r.close();
+            for (AutoCloseable r : results) closeQuietly(r);
             for (String name : new String[]{"sample", "timestep", "encoder_hidden_states"}) {
                 OnnxTensor v = vals.get(name);
                 if (v != null) v.close();

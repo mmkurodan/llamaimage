@@ -14,7 +14,7 @@ permissions:
   contents: write
 
 env:
-  RELEASE_TAG: npu-video-v10
+  RELEASE_TAG: npu-video-v11
   BUDGET_MB: '450'   # parts <= 450 MB AND <= 1 motion module (animatediff_parts.MAX_MM_PER_PART)
   FRAMES: '8'
   SIZE: '512'
@@ -122,6 +122,9 @@ jobs:
           v10: the real cause was the device's QNN 2.42 (2.52 prepares every v9 part); the 64x64
           spatial transformers take ~2.9 GB each to compile, so each is a part of its own (v9's
           part with two of them took 8 GB). CI compiles every part offline with QNN 2.52 for SM8850.
+          v11: on the device the all-frames 64x64 attention part crashed the HTP compiler (native
+          crash), so those 5 parts are exported for ONE frame ([1,C,64,64], the image UNet's shape)
+          and the app runs them once per frame (frames are independent in spatial attention).
           The templates contain NO model weights: the app writes vunet_N.weights on the device from the
           user's SD1.5 checkpoint and AnimateDiff-Lightning (ByteDance, 4-step diffusers file, CreativeML
           OpenRAIL-M: https://huggingface.co/ByteDance/AnimateDiff-Lightning) — the use restrictions of
@@ -141,7 +144,7 @@ jobs:
             echo "release $RELEASE_TAG exists — not republishing"; exit 0
           fi
           gh release create "$RELEASE_TAG" release/* --target "$GITHUB_SHA" --prerelease \
-            --title "NPU video v10: 512px, top-resolution attention compiled alone (QNN 2.52)" \
+            --title "NPU video v11: 512px, 64x64 attention parts for one frame (run per frame)" \
             --notes-file release/README.txt
 
       - name: Upload reference video
