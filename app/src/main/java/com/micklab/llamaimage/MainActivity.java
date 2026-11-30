@@ -2530,6 +2530,11 @@ public class MainActivity extends Activity {
     static final String PREFS_NPU_VIDEO_PENDING = "npu_video_pending";
     /** Run the per-part NPU-vs-CPU diagnosis after each NPU video (debug). */
     static final String PREFS_VIDEO_DIAGNOSE = "video_diagnose";
+    static final String PREFS_VIDEO_DIAG_DONE = "video_diag_done";
+    /** Changing this runs the precision check once automatically after the next NPU video. */
+    static final String DIAG_ONCE = "2026-11-30b";
+    /** Shown at the start of each video log: which build made it. */
+    static final String VIDEO_BUILD = "2026-11-30b（精度診断つき）";
     private boolean vDiagnose;
     private Button vDiagButton;
     static final String PREFS_NPU_VIDEO_LOG = "npu_video_log";   // uri \n name of the last test log
@@ -2695,7 +2700,7 @@ public class MainActivity extends Activity {
         final PromptTranslator tr = translator();
         final long t0 = SystemClock.elapsedRealtime();
         openVideoLog();
-        appendLog("NPU 動画（試験）: 開始 " + spec.title + " / " + memInfo()
+        appendLog("NPU 動画（試験）: 開始 " + spec.title + "、アプリ " + VIDEO_BUILD + " / " + memInfo()
                 + (vLogFile != null ? "（全ログ: Download/llamaimage/" + vLogName + "）" : ""));
         worker.submit(() -> {
             String error = null;
@@ -2802,7 +2807,11 @@ public class MainActivity extends Activity {
                 // The per-part NPU-vs-CPU check (vp.diagnose) is off: on 2026-11-29 every part matched
                 // (cos >= 0.9996) and the blotchy video was the LCM checkpoint, not the NPU. Set
                 // VIDEO_DIAGNOSE to run it again after a generation (adds ~50 s).
-                if (vDiagnose) {
+                // run once automatically per DIAG_ONCE (finding the part that burns 512 px video)
+                boolean diagOnce = !DIAG_ONCE.equals(prefs().getString(PREFS_VIDEO_DIAG_DONE, ""));
+                if (vDiagnose || diagOnce) {
+                    prefs().edit().putString(PREFS_VIDEO_DIAG_DONE, DIAG_ONCE).apply();
+                    appendLogUi("NPU 動画: 精度診断を開始（" + (diagOnce ? "この版で 1 回だけ自動" : "設定でオン") + "）");
                     setStatusUi("NPU 動画: 精度診断中（NPU と CPU の比較、1〜2 分）…");
                     try {
                         vp.diagnose(prompt, seed, msg -> appendLogUi(msg));

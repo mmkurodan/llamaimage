@@ -410,15 +410,7 @@ public final class NpuVideoPipeline implements Closeable {
                 } finally {
                     release(p, s);
                 }
-                java.util.Set<String> later = new java.util.HashSet<>();   // free what no later part reads
-                later.add("noise_pred");
-                for (int q = p + 1; q < parts.length; q++) java.util.Collections.addAll(later, inputs[q]);
-                for (java.util.Iterator<Map.Entry<String, OnnxTensor>> it = vals.entrySet().iterator(); it.hasNext(); ) {
-                    Map.Entry<String, OnnxTensor> e = it.next();
-                    if (later.contains(e.getKey()) || !results.remove(e.getValue())) continue;
-                    e.getValue().close();
-                    it.remove();
-                }
+                freeDead(p, vals, results);
             }
             OnnxTensor out = vals.get("noise_pred");
             if (out == null) throw new IllegalStateException("noise_pred がありません");
@@ -432,6 +424,19 @@ public final class NpuVideoPipeline implements Closeable {
                 OnnxTensor v = vals.get(name);
                 if (v != null) v.close();
             }
+        }
+    }
+
+    /** Frees the values (owned by {@code results}) that no part after {@code p} reads. */
+    private void freeDead(int p, Map<String, OnnxTensor> vals, List<AutoCloseable> results) {
+        java.util.Set<String> later = new java.util.HashSet<>();
+        later.add("noise_pred");
+        for (int q = p + 1; q < parts.length; q++) java.util.Collections.addAll(later, inputs[q]);
+        for (java.util.Iterator<Map.Entry<String, OnnxTensor>> it = vals.entrySet().iterator(); it.hasNext(); ) {
+            Map.Entry<String, OnnxTensor> e = it.next();
+            if (later.contains(e.getKey()) || !results.remove(e.getValue())) continue;
+            e.getValue().close();
+            it.remove();
         }
     }
 
@@ -585,7 +590,7 @@ public final class NpuVideoPipeline implements Closeable {
                     for (Map.Entry<String, OnnxTensor> e : rn.entrySet()) {
                         float[] a = buf(e.getValue().getFloatBuffer());
                         float[] b = buf(rc.get(e.getKey()).getFloatBuffer());
-                        double dot = 0, na = 0, nb = 0, md = 0, mb = 0;
+                        double dot = 0, na = 0, nb = 0, md = 0, mb = 0, mn = 0;
                         int bad = 0;
                         for (int i = 0; i < a.length; i++) {
                             if (!Float.isFinite(a[i])) { bad++; continue; }
@@ -594,15 +599,17 @@ public final class NpuVideoPipeline implements Closeable {
                             nb += (double) b[i] * b[i];
                             md = Math.max(md, Math.abs(a[i] - b[i]));
                             mb = Math.max(mb, Math.abs(b[i]));
+                            mn = Math.max(mn, Math.abs(a[i]));
                         }
-                        sb.append(String.format(java.util.Locale.US, " %s cos %.5f maxdiff %.3g max|cpu| %.3g%s",
-                                e.getKey(), dot / Math.sqrt(na * nb + 1e-30), md, mb, bad > 0 ? " 非有限 " + bad : ""));
+                        sb.append(String.format(java.util.Locale.US, " %s cos %.5f maxdiff %.3g max|cpu| %.3g max|npu| %.3g%s",
+                                e.getKey(), dot / Math.sqrt(na * nb + 1e-30), md, mb, mn, bad > 0 ? " 非有限 " + bad : ""));
                     }
                 } finally {
                     for (AutoCloseable c : cpuOwned) closeQuietly(c);
                 }
                 log.log(sb.toString());
                 vals.putAll(rn);
+                freeDead(p, vals, results);
             }
         } finally {
             for (AutoCloseable r : results) closeQuietly(r);
