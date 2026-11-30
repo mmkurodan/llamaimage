@@ -3,7 +3,7 @@ package com.micklab.llamaimage.npu;
 /**
  * Files for the experimental NPU video path (AnimateDiff-Lightning): weightless templates + weight
  * maps of the video UNet (8 frames x 512 px, vunet_0..n-1) and a TAESD decoder for that
- * latent size, published with GitHub Release npu-video-v9 (scripts/npu-video, workflow
+ * latent size, published with GitHub Release npu-video-v10 (scripts/npu-video, workflow
  * "NPU video models"); the motion module itself comes from ByteDance's Hugging Face repo
  * (CreativeML OpenRAIL-M), pinned to a commit.
  */
@@ -11,54 +11,66 @@ public final class NpuVideoAssets {
     private NpuVideoAssets() {}
 
     public static final String BASE =
-            "https://github.com/mmkurodan/llamaimage/releases/download/npu-video-v9/";
+            "https://github.com/mmkurodan/llamaimage/releases/download/npu-video-v10/";
 
     /** {name, size, sha256} */
     static final Object[][] FILES = {
-            {"vunet_0.map.json", 21146L, "32196fc5bd9284531ec10367c98854e8bb5e4a25309a9dc0b063e7b7ef23b51a"},
-            {"vunet_0.template.onnx", 187803L, "6b13e713534a49d060344e81beba091895bb5e655206290a5a48a94cf0490f71"},
-            {"vunet_1.map.json", 13587L, "3a131e3062922abf9008841ef208950a576aed9745a5c49cf9c0a38670523be1"},
-            {"vunet_1.template.onnx", 103627L, "a2575f166a9397f2052f43a79deab4d3d9155a91f36a3b4f328459968f034149"},
-            {"vunet_2.map.json", 12834L, "d4b1c72f5111f44ddb376c233959a5d94544e4d8fb16ff1c16c47bebd74f91eb"},
-            {"vunet_2.template.onnx", 88350L, "4c921c27c43ce49b23751b0df6bfe8a27a4a5a72be13d56895a6f5129a0f2535"},
-            {"vunet_3.map.json", 13691L, "696e9c8c026203db129b50d596320ee999018a53406ac7c8832532510bd18212"},
-            {"vunet_3.template.onnx", 82955L, "6717a0bd6600391f156bf090ce5698a94114d1c5922574978e933f97276a8457"},
-            {"vunet_4.map.json", 12977L, "55f1cf24a1ce8cc9233413252dd8aa3172914b2353ebf4e495b46fcf92fe8a39"},
-            {"vunet_4.template.onnx", 81560L, "19ada41ae6c9c141ebef85d82cbc4c7e6aec6869e0b9fce9407581ff33901447"},
-            {"vunet_5.map.json", 7835L, "e0c25f71e2d00d7b16ae98fc34039cc44f90e3118891c7a6e3521266df2a045a"},
-            {"vunet_5.template.onnx", 55480L, "a6a562ef5ebe1b5c021037604719cd634acb366c35c492f4d4580e6fecebebc6"},
-            {"vunet_6.map.json", 7475L, "c761bf5835b5971bfcfef621dfcd9e823e830b558ad5ed5f5299389c460e19ca"},
-            {"vunet_6.template.onnx", 54831L, "2d95f3c0df37b425cca9e8e208154fe41a256f9c4b7b8fee478b8a3fbc30ac14"},
-            {"vunet_7.map.json", 12786L, "aca563b58962c34005541f73e3d58c4908823788fc3ba25c4316b6b1f9885a7c"},
-            {"vunet_7.template.onnx", 81375L, "1a0b590c3f378b68aa55bc2f122fcd72a1232a147112a2416df59556cf297a10"},
-            {"vunet_8.map.json", 9636L, "913fda0c88195945e48619eb4fe245115519d17ab50cf665ee541647f6838cba"},
-            {"vunet_8.template.onnx", 61365L, "498c7c9dddc7de0e6b332a6bb79711db81829b3fb480fb86b266c1f7e08856e5"},
-            {"vunet_9.map.json", 7819L, "cea03a6897049cae5f64f6bb8d3cf986d203c5e8e9541012c1defa521daf2160"},
-            {"vunet_9.template.onnx", 55400L, "7a6ca9bee1026090e2d253f5680b7893bc93562c244393ac105db49f9fba27da"},
-            {"vunet_10.map.json", 7820L, "a95530120fe771aa78f73337c4e362424f829f3312aa43e2f5d516e9b4099579"},
-            {"vunet_10.template.onnx", 55433L, "b816ca6231f71d557aa00e11c44f9d4fbe48aa7eaaebd842371d226361dc3422"},
-            {"vunet_11.map.json", 13701L, "7177c49f92cef13a004e4dd348111d10fc1597c95403b6c204652f476d95aac5"},
-            {"vunet_11.template.onnx", 83010L, "5252bfdcbf9a1b85c157684624ab4691dc9e0c02206da9bc021a4c9b37c20bed"},
-            {"vunet_12.map.json", 13346L, "90fbe13af23b22390d5d773e3ca6d2328896cc844938f70ab623ca2a8038b6ed"},
-            {"vunet_12.template.onnx", 82164L, "971a51c25acfcdcd10dedb54c6785787a2491d5c0f1f0d39862a7e6d35e9d527"},
-            {"vunet_13.map.json", 13327L, "0a1135844e72dd604b8ca47328f159888b42f774dbe58e62399c1c023aaabae8"},
-            {"vunet_13.template.onnx", 82145L, "2267e4ff30b66e1e9801c7f8b60c295e90ee50286c1ff97317faa49c1ec0ded2"},
-            {"vunet_14.map.json", 13627L, "95795c38c26be9c1a89d41bd879e1dde534cc9f2570f4bc2d169a0caf7bc2881"},
-            {"vunet_14.template.onnx", 89723L, "0fe8fd6b3a32ce43b306bfbb04759084340a583c6ff6ecfa629f0d17d17dc1fe"},
-            {"vunet_15.map.json", 13182L, "504c75469233d482035a10a326680d7a800d5279a27423093dbbd51a3a04ed17"},
-            {"vunet_15.template.onnx", 88923L, "822aa5fbfe668b268cd451c5751ce545f820c456964ac8dda353da5f26e4f52e"},
-            {"vunet_16.map.json", 13178L, "cd78045c4b18f5b0ffb94019ab5a08d4f8654b95b59a6fcab39361359cb46b02"},
-            {"vunet_16.template.onnx", 88923L, "fb560463c8a01956680248d6c81c129f5ce9eaf501c524bd794de26f0b338552"},
-            {"vunet_17.map.json", 13507L, "8307f03ad887f2842b3b5edd4152d3d752846e5374c36034b934408b3aa1f7cb"},
-            {"vunet_17.template.onnx", 116830L, "4d08e69502bc908ef535e94bcf0d4fac7e64cc52a302852a97335e6934a16735"},
-            {"vunet_18.map.json", 13144L, "707aa84e31d9b76d2eeacc1c3b26f8d91a44a062183495015a4781d248e66b8a"},
-            {"vunet_18.template.onnx", 123670L, "f3573a49faf9aef247004cd06bb670c934cfdf4629b84ea1b88f54e58aa55e96"},
-            {"vunet_19.map.json", 13144L, "d6b9cc29f5aae2e651b94d882c17f5549cbd5b9c8debb289d405006d23ff3fd0"},
-            {"vunet_19.template.onnx", 123670L, "d84bded3327713643e3e4b235219191b7438b9aa41b6851f737fbb617d217626"},
-            {"vunet_20.map.json", 5789L, "424edcd40ec8146be936119fba702987d8490a97d4dd038e0db2658a90d6b58b"},
-            {"vunet_20.template.onnx", 64057L, "0cf69da38364eb24f696964cede1e2ffc9fab0334a86280f7f445eb875f59381"},
+            {"vunet_0.map.json", 2980L, "00e7c87f33e719515b6ce9bc8ac247f5500486c5655c6d6dec4b82d3ce225539"},
+            {"vunet_0.template.onnx", 12642L, "99fe04a408ddb79ec22debcc3dae073423e5ced044c9440726f9a3a3c2538e5d"},
+            {"vunet_1.map.json", 5494L, "84f302607a84b20ddb335019a75d347bce46497fc7905be014ab252b36de6515"},
+            {"vunet_1.template.onnx", 54998L, "e8eaab8508a0c6f3abe915939578cb37eca58f4e15194d60e95ae0937eec09f2"},
+            {"vunet_2.map.json", 7336L, "a709d7fef404071571221b9fe96446cb97fd597633b5525c21b2632258718a31"},
+            {"vunet_2.template.onnx", 68891L, "0203c985c7cceed9379273026910fadcfe7d2d09910a262e6652fe1f162e90d2"},
+            {"vunet_3.map.json", 5494L, "d2d27d9fc698a005015f6ecfa32a52fa5367da176352b876de4813614e392ed9"},
+            {"vunet_3.template.onnx", 54998L, "7e9fb971ded3cb1e012086f38a4a68a1587697f66cd5031a10b9e9bd4f6e0d1c"},
+            {"vunet_4.map.json", 13587L, "ffa6a39c57df58fc03701cb615f804b322aedc087dc72f24d96ddd35f93133bc"},
+            {"vunet_4.template.onnx", 103627L, "2536320d458ba1066674624933bd2c4f8a49986f860af2058bbf8196119543c8"},
+            {"vunet_5.map.json", 12834L, "64534dc76697c72124d83d768b1b3fc67bc66794cc4f5d667fa09df1df3f3ea4"},
+            {"vunet_5.template.onnx", 88350L, "04a1b4fca0a9a38cb88a935c4f2bac8ab61495191df62dd2cd665a94f330d141"},
+            {"vunet_6.map.json", 13691L, "5b04547ad477875f462b869ac80e19fc030fe25140e52f40fa9a00c1661f395d"},
+            {"vunet_6.template.onnx", 82955L, "354d213b0bccbf0c5c835ea12ef1511a850a4f26798bfbce9a9cb04e7f1cf852"},
+            {"vunet_7.map.json", 12977L, "586471cdf005aea6035df09c458c1ed5240a6f0c0df36e5d70c2d965dbaf477b"},
+            {"vunet_7.template.onnx", 81560L, "fcd97546602863f67f692d311fd430a5a6c3c6798b1931b4040087106200f9df"},
+            {"vunet_8.map.json", 7835L, "b3a6869174d23126330e7a4ba854f16e3fcdc2518eff05d89c21c2a4cf55e453"},
+            {"vunet_8.template.onnx", 55480L, "fb9ab43e697df3157e7be826a43a3587e0cbcce3afc68b5acff88154f31985f2"},
+            {"vunet_9.map.json", 7475L, "690d8aa0b0ac4965bc3132abbec478f4fb24a81dc249e49f63f93a927e3fd79c"},
+            {"vunet_9.template.onnx", 54831L, "b3cac6205bbca93d63605f5384cd937da5a42750b861fef2baa4e171b822a6e8"},
+            {"vunet_10.map.json", 12787L, "dd55def3094927b37e9861e3fa188dcf631d03094df120fe82c8bbcf127b98d8"},
+            {"vunet_10.template.onnx", 81437L, "a553323f061b5bdd40621953d021b65546dcc23f60dc3ecf3b32e6bf086c5cc0"},
+            {"vunet_11.map.json", 9637L, "72f847cb22714091d4d2a933d1d399371560f71d4e760f799d657a3fad9c396e"},
+            {"vunet_11.template.onnx", 61414L, "448a74b2b008a3aabeb295c71b9488faa4c5f0c9b71eb623dbfbd1b03cf56639"},
+            {"vunet_12.map.json", 7820L, "e532a9bf71182fe0ab8aa88eaa814913267621540af6fe14b6f69b3c741b1db8"},
+            {"vunet_12.template.onnx", 55439L, "6f46f83738072126e9ca8e6539b3a6fd65944be536fa765c12174e0c9671a883"},
+            {"vunet_13.map.json", 7820L, "970fe28f2eb5fc4cf57cc7c2bf27a169dddd9cccdc2de5edc6ea7c67ec001a30"},
+            {"vunet_13.template.onnx", 55433L, "4e20283c7f7f9e0d9444774a92f51e3e97f3965978de30fb6c2118c1ab270a06"},
+            {"vunet_14.map.json", 13701L, "7671600a725e1e12aea91fdbaab2b5697f02c617ffef27b72ad7b8495a4452c3"},
+            {"vunet_14.template.onnx", 83010L, "a9692e3a7eef93d7fb03734f182c0925aaa9691ea1e523bb7fb9a7223efb2a0e"},
+            {"vunet_15.map.json", 13346L, "3ecd553926e76f965316b54bf12d1a5929883c9639a55452b922f02c864aadee"},
+            {"vunet_15.template.onnx", 82164L, "a0b71eb0105003aaf28db85a64feb6e806d3a906f858cba9b099798746510063"},
+            {"vunet_16.map.json", 13327L, "bebf8e94cac656ad1fbafcc8a309db500b8af3ae4f1ba23fe19d26f8652b990e"},
+            {"vunet_16.template.onnx", 82145L, "b83e67d416e5a9f55f3273332fbcd18919c837831e118216cee7aceaf4e0d1ed"},
+            {"vunet_17.map.json", 13627L, "0b4c4bf7d7991a2045f6721c07081b2840a44a82593081797ce7ad6267af6f14"},
+            {"vunet_17.template.onnx", 89723L, "8a670a1ae85a13a07dcf98bc2dd69d20291ef2d42c2e06e49661dc5dedb4ab20"},
+            {"vunet_18.map.json", 13182L, "fb9065fd05cd126e49ace1f9f93ca303e76a026d6c02c7b882be63df638649d8"},
+            {"vunet_18.template.onnx", 88923L, "3e66c0fc9920501e0b09e74a7611451ffc3b64a42af040318fa2fe95f426ab44"},
+            {"vunet_19.map.json", 13178L, "bf350d712f3264584db5e515e0e49cd84fccbac4ce72480cdb23e4d6a07451d5"},
+            {"vunet_19.template.onnx", 88923L, "47336865d3f38545ca4f64e354173964d19a28ee389f48ce3aa14e759b475fc5"},
+            {"vunet_20.map.json", 8071L, "931232b1b7a903ec354a23c2718dc48a31fc94ec7394b2c8e31ed289c096e327"},
+            {"vunet_20.template.onnx", 62557L, "c6a2d60d54fd15607b9751ed7cf27ed387cf6146e4ad352dedd293c7c8cc9cde"},
+            {"vunet_21.map.json", 5493L, "69d269a4d420b3616d4060b66576938f384114d630df56b91a4f23612494a546"},
+            {"vunet_21.template.onnx", 54977L, "038ad537700e3bf172c0add045f4fec685e010df9f388de8f69b6cadaeddc89c"},
+            {"vunet_22.map.json", 7696L, "31e6bc4054092b042a2b578fb392c686b5983e5fc460481f1d58449d2248c5a9"},
+            {"vunet_22.template.onnx", 69509L, "109f2c308e2d5966da9391159644238b575c9544211f9a8f96c1bf9fc6bfc347"},
+            {"vunet_23.map.json", 5519L, "a6fd59d65c05ab230c19f5ab692bdc6ca709c81ba68cdc15b6733867d57ff758"},
+            {"vunet_23.template.onnx", 54977L, "6687720b7dc55bf75887d6ba430c0845924336cf50b51258f45df188dab75776"},
+            {"vunet_24.map.json", 7696L, "f34820af2a0b150928c6228d50212edb207aa89c56764d9204bdbb43b63228d1"},
+            {"vunet_24.template.onnx", 69509L, "023db33a3fcf2f9c6e2294665905343fa9ccc6ccf78c90007436acfe551e7380"},
+            {"vunet_25.map.json", 5519L, "6b29e94341f52deea817f5ce8b7e508b1e8bd1fbbf74f3a85ad3f843a1709b17"},
+            {"vunet_25.template.onnx", 54977L, "482267b41f9f65d84ec0621b0cedb538b429aba4faed1a07cde188994bea8a03"},
+            {"vunet_26.map.json", 5789L, "17fe0dce29de5f4a933e35c883a78ed3e7356c224017127594f60be87dc1696b"},
+            {"vunet_26.template.onnx", 64057L, "3d2855cff76d2245e972cf6a2ed1e7a58418ca4744ad37c161b0e0c385dfbe6f"},
             {"taesd_decoder_video.onnx", 2468499L, "335b598519c237078228977673f6063fff3646ac65ae6555e0081716210379c1"},
-            {"video_parts.json", 1715L, "707850484b0926cf61c1531bdedb35ff98b5015ae24b05ca005d49623a45d5ad"},
+            {"video_parts.json", 2127L, "754e51fc1a2f98ad0cc7ce0d9bb39d78c5d48a4374171b44725fcbc54ffc5815"},
     };
 
     /** Steps of the motion module below (the sampler must use the same count). */
@@ -72,5 +84,5 @@ public final class NpuVideoAssets {
     static final String MOTION_SHA256 = "849e93641e2ae7dde37fb312747a5e8671920bddf5a8d27757ac7b1699571a96";
 
     /** Identifies the asset set; part of the "built" stamp so a new set rebuilds the video model. */
-    static final String VERSION = "npu-video-v9/32196fc5/8step/qnn2.52";   // QNN change: recompile every part;
+    static final String VERSION = "npu-video-v10/00e7c87f/8step/qnn2.52";
 }
