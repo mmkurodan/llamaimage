@@ -7,7 +7,7 @@ on:
     inputs:
       release:
         description: 'template release tag'
-        default: 'npu-video-v9'
+        default: 'npu-video-v11'
       parts:
         description: 'comma-separated parts (empty = all)'
         default: ''
@@ -21,7 +21,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 300
     env:
-      RELEASE: ${{ inputs.release || 'npu-video-v9' }}
+      RELEASE: ${{ inputs.release || 'npu-video-v11' }}
       PARTS: ${{ inputs.parts || '' }}
       GH_TOKEN: ${{ github.token }}
     steps:
@@ -30,7 +30,7 @@ jobs:
         with:
           python-version: '3.13'
       - name: Install
-        run: pip install onnxruntime-qnn==2.8.0 numpy
+        run: pip install onnxruntime-qnn==2.8.0 numpy onnx
       - name: Templates
         run: |
           mkdir -p tpl
@@ -39,7 +39,7 @@ jobs:
       - name: Compile each part for HTP v81
         run: |
           set -o pipefail
-          python -u scripts/npu-video/qnn_offline_check.py --templates tpl --parts "$PARTS" --out out 2>&1 | tee qnn.log
+          python -u scripts/npu-video/qnn_offline_check.py --templates tpl --parts "$PARTS" --out out --quiet --spill-fill 2>&1 | tee qnn.log
       - name: Errors
         if: always()
         run: |

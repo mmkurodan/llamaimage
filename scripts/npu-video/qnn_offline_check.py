@@ -29,6 +29,22 @@ def fill_weights(templates, part, out):
     return dst
 
 
+def ctx_info(ctx):
+    """EPContext attributes: max_size (spill-fill bytes, with --spill-fill) and the context binary size."""
+    import onnx
+    out = []
+    for n in onnx.load(ctx, load_external_data=False).graph.node:
+        if n.op_type != "EPContext":
+            continue
+        at = {x.name: onnx.helper.get_attribute_value(x) for x in n.attribute}
+        cache = at.get("ep_cache_context", b"")
+        cache = cache.decode() if isinstance(cache, bytes) else str(cache)
+        binf = os.path.join(os.path.dirname(ctx), cache)
+        size = os.path.getsize(binf) // 2**20 if os.path.isfile(binf) else -1
+        out.append(f"bin {size} MB spill_fill {at.get('max_size', 'n/a') if not isinstance(at.get('max_size'), int) else at['max_size'] // 2**20} MB")
+    return "; ".join(out) or "no EPContext"
+
+
 def session_options(ctx_path, verbose):
     so = ort.SessionOptions()
     so.log_severity_level = 0 if verbose else 2
@@ -48,6 +64,8 @@ def main():
     ap.add_argument("--soc-model", default="SM8850")
     ap.add_argument("--out", default="qnn_check")
     ap.add_argument("--quiet", action="store_true")
+    ap.add_argument("--spill-fill", action="store_true",
+                    help="enable_htp_spill_fill_buffer=1: the EPContext node gets max_size (spill-fill bytes)")
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
 
@@ -55,6 +73,8 @@ def main():
             "enable_htp_fp16_precision": "1", "htp_performance_mode": "burst"}
     if a.soc_model:
         opts["soc_model"] = a.soc_model
+    if a.spill_fill:
+        opts["enable_htp_spill_fill_buffer"] = "1"
     print("onnxruntime", ort.__version__, "onnxruntime-qnn", qnn.__version__, opts, flush=True)
     src = a.models or a.templates
     parts = [p for p in a.parts.split(",") if p] or sorted(
@@ -89,6 +109,8 @@ def main():
         msg = open(res_file).read() if os.path.exists(res_file) else f"CRASH status {status}"
         results[p] = f"{msg.split(' ')[0]} {time.time() - t0:.0f}s peak {ru.ru_maxrss // 1024} MB" + (
             "" if msg.startswith("OK") else " " + msg[5:])
+        if os.path.exists(ctx):
+            results[p] += f" ctx {ctx_info(ctx)}"
         print(f"===== {p}: {results[p]}", flush=True)
         for f in [p + ".result"] + ([] if a.models else
                   [p + ".onnx", json.load(open(os.path.join(a.templates, p + ".map.json")))["weights_file"]]):
