@@ -44,6 +44,8 @@ public final class NpuVideoPipeline implements Closeable {
     private final OrtSession[] unet;
     /** Parts opened per use (open, run, close) because the device could not hold every context at once. */
     private boolean onDemand;
+    /** Input names per part. */
+    private String[][] inputs;
     private final Map<String, String> qnn;
     private final File cacheDir;
     private final NpuPipeline.Log log;
@@ -115,7 +117,11 @@ public final class NpuVideoPipeline implements Closeable {
                 }
             }
             if (qnnOptions == null) {
-                for (int i = 0; i < parts.length; i++) unet[i] = cpuSession(new File(videoDir, parts[i] + ".onnx"));   // JVM test
+                inputs = new String[parts.length][];
+                for (int i = 0; i < parts.length; i++) {                // JVM test
+                    unet[i] = cpuSession(new File(videoDir, parts[i] + ".onnx"));
+                    inputs[i] = unet[i].getInputNames().toArray(new String[0]);
+                }
             } else {
                 openAllShared();                                  // pass 2: open from the cache
             }
@@ -161,61 +167,59 @@ public final class NpuVideoPipeline implements Closeable {
     }
 
     /**
-     * Opens every cached part with ep.share_ep_contexts: the contexts join one HTP group and share
-     * ONE spill-fill buffer, sized by the first context, so the part with the largest buffer is
-     * opened first (one buffer per context took 0.3-1.2 GB each; 17 parts filled the device).
-     * If the device still cannot hold them, the parts are opened per use instead (onDemand).
+     * Opens the cached parts that fit in memory; the rest are opened per use (onDemand). On the
+     * device a context costs far more than its binary: the 64x64 all-frames parts (tiny binaries)
+     * ~1.2 GB each, the low-resolution parts (large binaries) 0.3-0.7 GB, so all 27 do not fit
+     * (v11: 1002 at the 17th; sharing the spill-fill buffer did not help). The parts with the
+     * largest binaries (slowest to load, cheapest to keep) stay resident.
      */
     private void openAllShared() throws OrtException {
         if (cacheDir == null) {
             for (int i = 0; i < parts.length; i++) {
                 if (unet[i] == null) unet[i] = NpuPipeline.open(new File(videoDir, parts[i] + ".onnx"), qnn, null, log);
             }
+            inputs = new String[parts.length][];
+            for (int i = 0; i < parts.length; i++) inputs[i] = unet[i].getInputNames().toArray(new String[0]);
             return;
         }
         Integer[] order = new Integer[parts.length];
-        long[] sf = new long[parts.length];
+        long[] bin = new long[parts.length];
         for (int i = 0; i < parts.length; i++) {
             order[i] = i;
-            sf[i] = NpuPipeline.spillFill(NpuPipeline.contextFile(cacheDir, parts[i]));
+            bin[i] = binBytes(parts[i]);
         }
-        java.util.Arrays.sort(order, (a, b) -> Long.compare(sf[b], sf[a]));
-        // The device took ~2-4x the context binary per part (+ its own spill-fill buffer) in v11:
-        // keep resident what fits with 2.5 GB to spare (the rest is opened per use).
-        long avail = memAvailable(), budget = avail - (2500L << 20), used = sf[order[0]] > 0 ? sf[order[0]] : 0;
+        java.util.Arrays.sort(order, (a, b) -> Long.compare(bin[b], bin[a]));
+        long avail = memAvailable(), budget = avail - (3000L << 20), used = 0;
         int resident = 0;
         for (; resident < order.length; resident++) {
-            long cost = 3 * binBytes(parts[order[resident]]);
-            if (avail > 0 && used + cost > budget) break;
+            long cost = bin[order[resident]] * 5 / 2 + (300L << 20);
+            if (avail <= 0 || used + cost > budget) break;
             used += cost;
         }
-        StringBuilder sb = new StringBuilder("NPU 動画: spill-fill（MB）");
-        for (int i = 0; i < parts.length; i++) sb.append(i == 0 ? " " : ", ").append(parts[i].replace("vunet_", ""))
-                .append(":").append(sf[i] < 0 ? "?" : String.valueOf(sf[i] >> 20));
-        log.log(sb + " → 共有バッファ " + (Math.max(sf[order[0]], 0) >> 20) + " MB（" + parts[order[0]] + " から読込）、空き "
-                + (avail >> 20) + " MB → 常駐 " + resident + "/" + parts.length + " パート（見込み " + (used >> 20) + " MB）");
+        log.log("NPU 動画: 空き " + (avail >> 20) + " MB → 常駐 " + resident + "/" + parts.length + " パート（見込み "
+                + (used >> 20) + " MB）、残りは使うたびに読込");
         int k = 0;
         try {
             for (; k < resident; k++) {
                 int i = order[k];
-                if (unet[i] != null) continue;
-                Map<String, String> c = new HashMap<>();
-                c.put("ep.share_ep_contexts", "1");
-                if (k == resident - 1) c.put("ep.stop_share_ep_contexts", "1");
-                unet[i] = NpuPipeline.open(new File(videoDir, parts[i] + ".onnx"), qnn, cacheDir, log, false, c);
-            }
-            if (resident < parts.length) {
-                onDemand = true;
-                log.log("NPU 動画: 残り " + (parts.length - resident) + " パートは使うたびに読み込みます");
+                if (unet[i] == null) unet[i] = NpuPipeline.open(new File(videoDir, parts[i] + ".onnx"), qnn, cacheDir, log, false);
             }
         } catch (OrtException e) {
-            log.log("NPU 動画: " + k + "/" + parts.length + " パートで読込に失敗（" + e.getMessage()
-                    + "）→ 全パートを使うたびに読み込む方式に切り替えます（1 ステップあたり数秒遅くなります）");
+            log.log("NPU 動画: " + k + " パート目で読込に失敗（" + e.getMessage() + "）→ 全パートを使うたびに読込");
             for (int i = 0; i < unet.length; i++) {
                 NpuPipeline.closeQuietly(unet[i]);
                 unet[i] = null;
             }
-            onDemand = true;
+        }
+        onDemand = resident < parts.length || unet[order[0]] == null;
+        inputs = new String[parts.length][];   // input names of every part (to free values no later part needs)
+        for (int i = 0; i < parts.length; i++) {
+            OrtSession si = session(i);
+            try {
+                inputs[i] = si.getInputNames().toArray(new String[0]);
+            } finally {
+                release(i, si);
+            }
         }
     }
 
@@ -336,9 +340,18 @@ public final class NpuVideoPipeline implements Closeable {
                         if (v == null) throw new IllegalStateException(parts[p] + ": 入力 " + name + " がありません");
                         in.put(name, v);
                     }
-                    vals.putAll(runPart(s, parts[p], in, results, s != unet[p]));
+                    vals.putAll(runPart(s, parts[p], in, results, false));
                 } finally {
                     release(p, s);
+                }
+                java.util.Set<String> later = new java.util.HashSet<>();   // free what no later part reads
+                later.add("noise_pred");
+                for (int q = p + 1; q < parts.length; q++) java.util.Collections.addAll(later, inputs[q]);
+                for (java.util.Iterator<Map.Entry<String, OnnxTensor>> it = vals.entrySet().iterator(); it.hasNext(); ) {
+                    Map.Entry<String, OnnxTensor> e = it.next();
+                    if (later.contains(e.getKey()) || !results.remove(e.getValue())) continue;
+                    e.getValue().close();
+                    it.remove();
                 }
             }
             OnnxTensor out = vals.get("noise_pred");
@@ -386,9 +399,12 @@ public final class NpuVideoPipeline implements Closeable {
         Map<String, OnnxTensor> out = new HashMap<>();
         if (!perFrame(session)) {
             OrtSession.Result r = NpuPipeline.run(session, name, in);
-            if (!copy) {
-                owned.add(r);
-                for (Map.Entry<String, ai.onnxruntime.OnnxValue> e : r) out.put(e.getKey(), (OnnxTensor) e.getValue());
+            if (!copy) {   // each output owned on its own (freed when no later part needs it); outputs keep
+                           // their allocator alive, so they stay valid after an onDemand session is closed
+                for (Map.Entry<String, ai.onnxruntime.OnnxValue> e : r) {
+                    owned.add(e.getValue());
+                    out.put(e.getKey(), (OnnxTensor) e.getValue());
+                }
                 return out;
             }
             try {
@@ -491,7 +507,7 @@ public final class NpuVideoPipeline implements Closeable {
                 try {
                     for (String name : sp.getInputNames()) in.put(name, vals.get(name));
                     t0 = System.currentTimeMillis();
-                    rn = runPart(sp, parts[p], in, results, sp != unet[p]);
+                    rn = runPart(sp, parts[p], in, results, false);
                     tn = System.currentTimeMillis() - t0;
                 } finally {
                     release(p, sp);
