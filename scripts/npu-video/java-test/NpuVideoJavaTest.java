@@ -28,6 +28,8 @@ public class NpuVideoJavaTest {
         int steps = a.length > 8 ? Integer.parseInt(a[8]) : 4;
         boolean chain = a.length > 9 && a[9].equals("chain");
         long seed = a.length > 10 ? Long.parseLong(a[10]) : 42;
+        float cfg = a.length > 11 ? Float.parseFloat(a[11]) : 1f;
+        String neg = a.length > 12 ? a[12] : "";
         try (NpuVideoPipeline vp = new NpuVideoPipeline(base, video, null, null, msg -> System.out.println(msg))) {
             long t1 = System.currentTimeMillis();
             NpuVideoPipeline.Listener li = new NpuVideoPipeline.Listener() {
@@ -35,7 +37,7 @@ public class NpuVideoJavaTest {
                 public boolean isCancelled() { return false; }
             };
             List<byte[]> fr = new java.util.ArrayList<>();
-            float[] x = vp.generateLatents(a[7], steps, seed, null, 0, li);
+            float[] x = vp.generateLatents(a[7], neg, cfg, steps, seed, null, 0, li);
             for (int f = 0; f < vp.frames; f++) fr.add(vp.decodeFrame(x, f));
             if (chain) {   // the app's next window: anchored on the last frame (motion 3 = start step steps/4)
                 float[] x2 = vp.generateLatents(a[7], steps, seed + 1, vp.frameLatent(x, vp.frames - 1), steps / 4, li);

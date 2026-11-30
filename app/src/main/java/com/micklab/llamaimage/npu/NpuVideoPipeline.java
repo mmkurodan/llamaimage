@@ -323,7 +323,15 @@ public final class NpuVideoPipeline implements Closeable {
      */
     public float[] generateLatents(String prompt, int steps, long seed, float[] anchor, int startStep, Listener listener)
             throws OrtException {
+        return generateLatents(prompt, null, 1f, steps, seed, anchor, startStep, listener);
+    }
+
+    /** @param cfg &gt; 1: classifier-free guidance against {@code negative} (two UNet passes per step). */
+    public float[] generateLatents(String prompt, String negative, float cfg, int steps, long seed, float[] anchor,
+                                   int startStep, Listener listener) throws OrtException {
         float[] hidden = hidden(prompt);
+        float[] hiddenNeg = cfg > 1f ? hidden(negative == null ? "" : negative).clone() : null;
+        if (hiddenNeg != null) hidden = hidden(prompt);
         int[] ts = timesteps(steps);
         double[] sig = new double[steps + 1];
         for (int i = 0; i < steps; i++) sig[i] = sigmaTable[ts[i]];
@@ -348,6 +356,10 @@ public final class NpuVideoPipeline implements Closeable {
             float scale = (float) (1.0 / Math.sqrt(sig[s] * sig[s] + 1.0));
             for (int i = 0; i < n; i++) in[i] = x[i] * scale;
             float[] eps = unet(in, ts[s], hidden);
+            if (hiddenNeg != null) {
+                float[] un = unet(in, ts[s], hiddenNeg);
+                for (int i = 0; i < n; i++) eps[i] = un[i] + cfg * (eps[i] - un[i]);
+            }
             float dt = (float) (sig[s + 1] - sig[s]);
             for (int i = 0; i < n; i++) x[i] += eps[i] * dt;     // Euler, epsilon: d = eps
             listener.onStep(s - s0 + 1, steps - s0, System.currentTimeMillis() - t0);

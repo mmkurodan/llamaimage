@@ -25,7 +25,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {name: 8step, motion: animatediff_lightning_8step_diffusers.safetensors, steps: '8'}
+          - {name: plain, motion: animatediff_lightning_8step_diffusers.safetensors, steps: '8', suffix: '', cfg: '1'}
+          - {name: quality, motion: animatediff_lightning_8step_diffusers.safetensors, steps: '8', suffix: ', photo, natural colors, soft lighting, high quality, detailed', cfg: '1'}
+          - {name: cfg2, motion: animatediff_lightning_8step_diffusers.safetensors, steps: '8', suffix: '', cfg: '2'}
+          - {name: quality-cfg2, motion: animatediff_lightning_8step_diffusers.safetensors, steps: '8', suffix: ', photo, natural colors, soft lighting, high quality, detailed', cfg: '2'}
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
@@ -55,8 +58,9 @@ jobs:
           javac -d jt/classes -cp "jt/lib/*" $(find app/src/main/java/com/micklab/llamaimage/npu scripts/npu-video/java-test -name '*.java' ! -name NpuManager.java ! -name NpuAssets.java)
           java -Xmx6g -cp "jt/classes:jt/lib/*" com.micklab.llamaimage.npu.NpuVideoJavaTest vt jt/base \
             ck/ar181.safetensors ck/motion.safetensors jt/out - vt/taesd_decoder_video.onnx \
-            "${{ inputs.prompt || 'arms wide open, smiling, looking forward, a woman in a mountain meadow' }}" ${{ matrix.steps }} \
-            ${{ inputs.mode || 'chain' }} ${{ inputs.seed || '42' }}
+            "${{ inputs.prompt || 'arms wide open, smiling, looking forward, a woman in a mountain meadow' }}${{ matrix.suffix }}" ${{ matrix.steps }} \
+            ${{ inputs.mode || 'chain' }} ${{ inputs.seed || '42' }} ${{ matrix.cfg }} \
+            "oversaturated, posterized, high contrast, neon colors, lowres, worst quality, low quality, text, watermark, deformed"
           mkdir -p sheet && cp jt/out/java_sheet.png sheet/java_sheet_${{ matrix.name }}.png
       - uses: actions/upload-artifact@v4.6.2
         with:
