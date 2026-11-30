@@ -2749,7 +2749,9 @@ public class MainActivity extends Activity {
             try {
                 PromptTranslator.Prepared q = tr.prepare(rawPrompt, "", false, nsfw);
                 if (q.blocked) throw new IOException("生成中止: " + q.note);
-                final String prompt = q.prompt + (spec == ModelCatalog.TOONYOU ? V_SUFFIX_ANIME : V_SUFFIX_PHOTO);
+                String suffix = spec == ModelCatalog.TOONYOU ? V_SUFFIX_ANIME : V_SUFFIX_PHOTO;
+                if (q.prompt.toLowerCase(java.util.Locale.ROOT).contains("dynamic motion")) suffix = suffix.replace(", dynamic motion", "");
+                final String prompt = q.prompt + suffix;
                 if (!prompt.equals(rawPrompt)) runOnUiThread(() -> {
                     translatedPromptView.setText("英訳: " + prompt);
                     translatedPromptView.setVisibility(View.VISIBLE);
