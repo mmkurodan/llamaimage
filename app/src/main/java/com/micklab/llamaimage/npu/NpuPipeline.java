@@ -111,6 +111,12 @@ public final class NpuPipeline implements Closeable {
      *                  context with 1007, and a reload of everything is the cure, not a recompile).
      */
     static OrtSession open(File model, Map<String, String> qnn, File cacheDir, Log log, boolean recompile) throws OrtException {
+        return open(model, qnn, cacheDir, log, recompile, null);
+    }
+
+    /** @param config extra session config entries (e.g. ep.share_ep_contexts), for the load and a recompile. */
+    static OrtSession open(File model, Map<String, String> qnn, File cacheDir, Log log, boolean recompile,
+                           Map<String, String> config) throws OrtException {
         String name = model.getName().replace(".onnx", "");
         long t0 = System.currentTimeMillis();
         if (qnn == null) {
@@ -121,7 +127,7 @@ public final class NpuPipeline implements Closeable {
         File ctx = cacheDir == null ? null : contextFile(cacheDir, name);
         if (ctx != null && ctx.isFile()) {
             try {
-                OrtSession s = ENV.createSession(ctx.getAbsolutePath(), qnnOptions(qnn));
+                OrtSession s = ENV.createSession(ctx.getAbsolutePath(), qnnOptions(qnn, config));
                 log.log("NPU " + name + ": キャッシュから読込 " + (System.currentTimeMillis() - t0) + "ms");
                 return s;
             } catch (OrtException e) {
@@ -130,16 +136,17 @@ public final class NpuPipeline implements Closeable {
                 deleteContext(cacheDir, name);
             }
         }
-        return compileSession(model, qnn, cacheDir, log);   // keeps the (now cached) session
+        return compileSession(model, qnn, cacheDir, log, config);   // keeps the (now cached) session
     }
 
     /** Compiles {@code model} for the HTP (writing the context cache when {@code cacheDir} is set). */
-    private static OrtSession compileSession(File model, Map<String, String> qnn, File cacheDir, Log log) throws OrtException {
+    private static OrtSession compileSession(File model, Map<String, String> qnn, File cacheDir, Log log,
+                                             Map<String, String> config) throws OrtException {
         String name = model.getName().replace(".onnx", "");
         long t0 = System.currentTimeMillis();
         File ctx = cacheDir == null ? null : contextFile(cacheDir, name);
         if (cacheDir != null && !cacheDir.isDirectory()) cacheDir.mkdirs();
-        OrtSession.SessionOptions so = qnnOptions(qnn);
+        OrtSession.SessionOptions so = qnnOptions(qnn, config);
         if (compileLogInfo) {   // ORT/QNN INFO messages to logcat while compiling (progress display)
             so.setSessionLogLevel(ai.onnxruntime.OrtLoggingLevel.ORT_LOGGING_LEVEL_INFO);
             so.setLoggerId("npu-" + name);
@@ -163,7 +170,12 @@ public final class NpuPipeline implements Closeable {
      * and kept only when there is no cache to reopen it from.
      */
     static OrtSession compile(File model, Map<String, String> qnn, File cacheDir, Log log) throws OrtException {
-        OrtSession s = compileSession(model, qnn, cacheDir, log);
+        return compile(model, qnn, cacheDir, log, null);
+    }
+
+    static OrtSession compile(File model, Map<String, String> qnn, File cacheDir, Log log, Map<String, String> config)
+            throws OrtException {
+        OrtSession s = compileSession(model, qnn, cacheDir, log, config);
         if (cacheDir == null) return s;
         String name = model.getName().replace(".onnx", "");
         if (!contextFile(cacheDir, name).isFile()) return s;   // no cache written: keep this session
@@ -171,13 +183,44 @@ public final class NpuPipeline implements Closeable {
         return null;
     }
 
-    private static OrtSession.SessionOptions qnnOptions(Map<String, String> qnn) throws OrtException {
+    private static OrtSession.SessionOptions qnnOptions(Map<String, String> qnn, Map<String, String> config)
+            throws OrtException {
         OrtSession.SessionOptions so = new OrtSession.SessionOptions();
+        if (config != null) for (Map.Entry<String, String> e : config.entrySet()) so.addConfigEntry(e.getKey(), e.getValue());
         so.addQnn(qnn);
         return so;
     }
 
-    private static void deleteContext(File cacheDir, String name) {
+    /**
+     * The HTP spill-fill buffer size (bytes) recorded in a context model's EPContext node (attribute
+     * max_size, written when compiled with enable_htp_spill_fill_buffer=1); -1 if absent. A small
+     * protobuf scan: AttributeProto {1: name = "max_size", 3: i = varint}.
+     */
+    static long spillFill(File ctx) {
+        byte[] b;
+        try {
+            if (ctx.length() > 64L << 20) return -1;
+            b = java.nio.file.Files.readAllBytes(ctx.toPath());
+        } catch (IOException | RuntimeException e) {
+            return -1;
+        }
+        byte[] key = "max_size".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+        outer:
+        for (int i = 2; i + key.length < b.length; i++) {
+            if (b[i - 2] != 0x0a || b[i - 1] != key.length) continue;
+            for (int k = 0; k < key.length; k++) if (b[i + k] != key[k]) continue outer;
+            int j = i + key.length;
+            if (j >= b.length || b[j] != 0x18) continue;
+            long v = 0;
+            for (int shift = 0, q = j + 1; q < b.length && shift < 64; q++, shift += 7) {
+                v |= (long) (b[q] & 0x7f) << shift;
+                if ((b[q] & 0x80) == 0) return v;
+            }
+        }
+        return -1;
+    }
+
+    static void deleteContext(File cacheDir, String name) {
         File[] files = cacheDir == null ? null : cacheDir.listFiles();
         if (files == null) return;
         for (File f : files) if (f.getName().startsWith(name + "_ctx")) f.delete();

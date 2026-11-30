@@ -246,8 +246,10 @@ public final class NpuManager {
     /** Opens the video pipeline (compiles + caches the 3 video UNet parts on first use). */
     public NpuVideoPipeline openVideo(String modelId, NpuPipeline.Log log, java.util.Set<String> failed)
             throws IOException {
-        return new NpuVideoPipeline(modelDir(modelId), videoDir(modelId), htpOptions(log), videoCacheDir(modelId), log,
-                failed);
+        Map<String, String> qnn = htpOptions(log);
+        // the EPContext node records the HTP spill-fill size, so the 27 contexts can share ONE buffer
+        qnn.put("enable_htp_spill_fill_buffer", NpuVideoPipeline.SPILL_FILL);
+        return new NpuVideoPipeline(modelDir(modelId), videoDir(modelId), qnn, videoCacheDir(modelId), log, failed);
     }
 
     /** "d0.mm0（5 MB）" for a video part, from the release's video_parts.json (null if unknown). */
