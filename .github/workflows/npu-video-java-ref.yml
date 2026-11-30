@@ -27,10 +27,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {name: base, scale: '1.0', cfg: '1'}
-          - {name: scale1.3, scale: '1.3', cfg: '1'}
-          - {name: scale1.6, scale: '1.6', cfg: '1'}
-          - {name: cfg2-static-neg, scale: '1.0', cfg: '2'}
+          - {name: base, scale: '1.0', cfg: '1', motion: 8step, steps: '8', extra: ''}
+          - {name: dynamic-words, scale: '1.0', cfg: '1', motion: 8step, steps: '8', extra: ', twirling, spinning, flowing sleeves, dynamic motion, swaying'}
+          - {name: 4step, scale: '1.0', cfg: '1', motion: 4step, steps: '4', extra: ''}
+          - {name: 4step-dynamic, scale: '1.0', cfg: '1', motion: 4step, steps: '4', extra: ', twirling, spinning, flowing sleeves, dynamic motion, swaying'}
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
@@ -47,7 +47,7 @@ jobs:
           mkdir -p ck vt jt/lib jt/base jt/classes
           curl -fsSL -o ck/base.safetensors "https://huggingface.co/Lykon/AbsoluteReality/resolve/df7c3efce8f54d02cf73a21fcecd908a0fde2898/AbsoluteReality_1.8.1_pruned.safetensors"
           echo "463d6a9fe8a4b56a4d69ef3692074c0617428dfd8e8f12f9efe3b1e9a71717ce  ck/base.safetensors" | sha256sum -c
-          curl -fsSL -o ck/motion.safetensors "https://huggingface.co/ByteDance/AnimateDiff-Lightning/resolve/027c893eec01df7330f5d4b733bc9485ee02e8b2/animatediff_lightning_8step_diffusers.safetensors"
+          curl -fsSL -o ck/motion.safetensors "https://huggingface.co/ByteDance/AnimateDiff-Lightning/resolve/027c893eec01df7330f5d4b733bc9485ee02e8b2/animatediff_lightning_${{ matrix.motion }}_diffusers.safetensors"
           gh release download npu-video-v11 -D vt -p 'vunet_*' -p 'taesd_decoder_video.onnx'
           curl -fsSL -o jt/lib/onnxruntime.jar https://repo1.maven.org/maven2/com/microsoft/onnxruntime/onnxruntime/1.24.3/onnxruntime-1.24.3.jar
           curl -fsSL -o jt/lib/json.jar https://repo1.maven.org/maven2/org/json/json/20260814/json-20260814.jar
@@ -69,7 +69,7 @@ jobs:
           javac -d jt/classes -cp "jt/lib/*" $(find app/src/main/java/com/micklab/llamaimage/npu scripts/npu-video/java-test -name '*.java' ! -name NpuManager.java ! -name NpuAssets.java)
           java -Xmx6g -cp "jt/classes:jt/lib/*" com.micklab.llamaimage.npu.NpuVideoJavaTest vt jt/base \
             ck/base.safetensors ck/motion.safetensors jt/out - vt/taesd_decoder_video.onnx \
-            "${{ inputs.prompt || 'arms wide open, smiling, looking forward, a woman in a mountain meadow' }}${{ inputs.suffix }}" 8 \
+            "${{ inputs.prompt || 'arms wide open, smiling, looking forward, a woman in a mountain meadow' }}${{ matrix.extra }}${{ inputs.suffix }}" ${{ matrix.steps }} \
             ${{ inputs.mode || 'chain' }} ${{ inputs.seed || '42' }} ${{ matrix.cfg }} \
             "static, still image, frozen, motionless, oversaturated, posterized, high contrast, neon colors, lowres, worst quality, low quality, text, watermark, deformed"
           mkdir -p sheet && cp jt/out/java_sheet.png sheet/java_sheet_${{ matrix.name }}.png
