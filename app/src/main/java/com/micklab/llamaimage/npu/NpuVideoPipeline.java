@@ -197,7 +197,7 @@ public final class NpuVideoPipeline implements Closeable {
             bin[i] = binBytes(parts[i]);
         }
         java.util.Arrays.sort(order, (a, b) -> Long.compare(bin[b], bin[a]));
-        long avail = memAvailable(), budget = avail - (3000L << 20), used = 0;
+        long avail = memAvailable(), budget = avail - (4500L << 20), used = 0;
         int resident = 0;
         for (; resident < order.length; resident++) {
             long cost = bin[order[resident]] * 5 / 2 + (300L << 20);
@@ -210,16 +210,16 @@ public final class NpuVideoPipeline implements Closeable {
         try {
             for (; k < resident; k++) {
                 int i = order[k];
-                if (unet[i] == null) unet[i] = NpuPipeline.open(new File(videoDir, parts[i] + ".onnx"), qnn, cacheDir, log, false);
+                if (unet[i] == null) {
+                    unet[i] = NpuPipeline.open(new File(videoDir, parts[i] + ".onnx"), qnn, cacheDir, log, false);
+                    residents.add(i);
+                }
             }
         } catch (OrtException e) {
-            log.log("NPU 動画: " + k + " パート目で読込に失敗（" + e.getMessage() + "）→ 全パートを使うたびに読込");
-            for (int i = 0; i < unet.length; i++) {
-                NpuPipeline.closeQuietly(unet[i]);
-                unet[i] = null;
-            }
+            log.log("NPU 動画: 常駐 " + (k + 1) + " パート目で読込に失敗（" + e.getMessage() + "）→ 1 つ閉じて余裕を残します");
+            evictOne();
         }
-        onDemand = resident < parts.length || unet[order[0]] == null;
+        onDemand = residents.size() < parts.length;
         inputs = new String[parts.length][];   // input names of every part (to free values no later part needs)
         for (int i = 0; i < parts.length; i++) {
             OrtSession si = session(i);
@@ -250,9 +250,29 @@ public final class NpuVideoPipeline implements Closeable {
     }
 
     /** Part {@code p}'s session: the resident one, or (onDemand) freshly opened; give it back with release. */
+    /** Resident parts in load order (the last ones are closed first when a per-use part does not load). */
+    private final List<Integer> residents = new ArrayList<>();
+
+    private boolean evictOne() {
+        if (residents.isEmpty()) return false;
+        int i = residents.remove(residents.size() - 1);
+        NpuPipeline.closeQuietly(unet[i]);
+        unet[i] = null;
+        onDemand = true;
+        return true;
+    }
+
     private OrtSession session(int p) throws OrtException {
         if (unet[p] != null) return unet[p];
-        return NpuPipeline.open(new File(videoDir, parts[p] + ".onnx"), qnn, cacheDir, log, false);
+        for (;;) {
+            try {
+                return NpuPipeline.open(new File(videoDir, parts[p] + ".onnx"), qnn, cacheDir, log, false);
+            } catch (OrtException e) {
+                if (!evictOne()) throw e;   // the HTP is full (1002/1007): close a resident part and retry
+                log.log("NPU 動画: " + parts[p] + " を読み込めないため常駐パートを 1 つ閉じました（常駐 " + residents.size()
+                        + "）: " + e.getMessage());
+            }
+        }
     }
 
     private void release(int p, OrtSession s) {
