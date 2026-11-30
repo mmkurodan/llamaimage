@@ -2329,6 +2329,7 @@ public class MainActivity extends Activity {
         vAiPanel = text("", 12, C_TEXT2);
         vAiPanel.setLineSpacing(0, 1.25f);
         v.addView(vAiPanel, marginLp(0, 10, 0, 0));
+        v.addView(buildAiVideoOptions(), marginLp(0, 10, 0, 0));
 
         LinearLayout old = new LinearLayout(this);
         old.setOrientation(LinearLayout.VERTICAL);
@@ -2408,6 +2409,95 @@ public class MainActivity extends Activity {
         old.addView(hint, marginLp(0, 10, 0, 0));
         updateVideoButtons();
         return v;
+    }
+
+    // --- AI video options: first frame, length, fps, motion -----------------------------------
+    static final String PREFS_VIDEO_AI_OPTS = "video_ai_opts";   // sec,fps,first,motion
+    static final String[] V_FIRST_LABELS = {"1 枚目: プロンプトから（動画モデルで）", "1 枚目: 表示中の画像から",
+            "1 枚目: 「画像→画像」の入力画像から"};
+    /** AnimateDiff's motion runs at about 8 frames a second: windows are generated at this rate. */
+    static final int V_KEY_FPS = 8;
+    private LinearLayout vAiOptions;
+    private EditText vAiSecEdit, vAiFpsEdit, vAiMotionEdit;
+    private Button vAiFirstButton;
+    private TextView vAiEstimate;
+    private int vAiFirst;
+
+    private View buildAiVideoOptions() {
+        String[] o = prefs().getString(PREFS_VIDEO_AI_OPTS, "2,8,1,3").split(",");
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        vAiOptions = box;
+        vAiFirst = o.length > 2 ? clamp(parseInt(o[2], 1), 0, 2) : 1;
+        vAiFirstButton = button("", BTN_GHOST);
+        vAiFirstButton.setTextSize(13);
+        vAiFirstButton.setOnClickListener(x -> {
+            vAiFirst = (vAiFirst + 1) % V_FIRST_LABELS.length;
+            if (vAiFirst == 2 && initBitmap == null) {
+                Toast.makeText(this, "「画像→画像」タブで入力画像を選ぶと使えます", Toast.LENGTH_SHORT).show();
+                vAiFirst = 0;
+            }
+            updateAiVideoOptions();
+        });
+        box.addView(vAiFirstButton, sizedLp(ViewGroup.LayoutParams.MATCH_PARENT, dp(44), 0, 0, 0, 0));
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        vAiSecEdit = numField(o[0]);
+        vAiFpsEdit = numField(o.length > 1 ? o[1] : "8");
+        vAiMotionEdit = numField(o.length > 3 ? o[3] : "3");
+        row.addView(labeled("秒数（1〜10）", vAiSecEdit, true));
+        row.addView(labeled("fps（4〜30）", vAiFpsEdit, true));
+        row.addView(labeled("動き（1〜5）", vAiMotionEdit, true));
+        for (int i = 1; i < 3; i++) ((LinearLayout.LayoutParams) row.getChildAt(i).getLayoutParams()).leftMargin = dp(8);
+        box.addView(row, marginLp(0, 10, 0, 0));
+        vAiEstimate = text("", 11, C_TEXT3);
+        vAiEstimate.setLineSpacing(0, 1.2f);
+        box.addView(vAiEstimate, marginLp(0, 6, 0, 0));
+        android.text.TextWatcher w = new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence c, int a, int b, int d) { }
+            @Override public void onTextChanged(CharSequence c, int a, int b, int d) { }
+            @Override public void afterTextChanged(android.text.Editable e) {
+                updateAiVideoOptions();
+            }
+        };
+        vAiSecEdit.addTextChangedListener(w);
+        vAiFpsEdit.addTextChangedListener(w);
+        vAiMotionEdit.addTextChangedListener(w);
+        updateAiVideoOptions();
+        return box;
+    }
+
+    private int aiSec() { return clamp(parseInt(vAiSecEdit.getText().toString(), 2), 1, 10); }
+    private int aiFps() { return clamp(parseInt(vAiFpsEdit.getText().toString(), 8), 4, 30); }
+    private int aiMotion() { return clamp(parseInt(vAiMotionEdit.getText().toString(), 3), 1, 5); }
+
+    /** Motion 1..5 -> first step of an anchored window (8 steps: 4 = stays close .. 0 = from noise). */
+    static int aiStartStep(int motion, int steps) {
+        return Math.max(0, Math.min(steps - 1, Math.round((5 - motion) * steps / 8f)));
+    }
+
+    /** Windows of {@code frames} (each next one continues from the last frame: +frames-1 key frames) for ~V_KEY_FPS. */
+    static int aiWindows(int sec, int frames) {
+        return Math.max(1, Math.round((sec * V_KEY_FPS - 1) / (float) (frames - 1)));
+    }
+
+    static int aiKeyFrames(int windows, int frames) {
+        return frames + (windows - 1) * (frames - 1);
+    }
+
+    private void updateAiVideoOptions() {
+        if (vAiFirstButton == null) return;
+        if (vAiFirst == 2 && initBitmap == null) vAiFirst = 0;
+        vAiFirstButton.setText(V_FIRST_LABELS[vAiFirst]);
+        int sec = aiSec(), fps = aiFps(), frames = 8, steps = com.micklab.llamaimage.npu.NpuVideoAssets.STEPS;
+        int win = aiWindows(sec, frames), keys = aiKeyFrames(win, frames);
+        int start = aiStartStep(aiMotion(), steps);
+        int passes = (vAiFirst == 0 ? steps : steps - start) + (win - 1) * (steps - start);
+        vAiEstimate.setText(sec + " 秒 × " + fps + " fps = " + sec * fps + " コマ（生成するのは " + keys + " コマ: 8 コマずつ "
+                + win + " 回、前の最後のコマから続けて作ります。間のコマは補間）。生成の目安 約 " + Math.max(1, Math.round(passes * 20 / 60f))
+                + " 分（UNet " + passes + " 回 × 約 20 秒）。\n動き: 大きいほど 1 枚目から離れて大きく動きます（3 がおすすめ）。");
+        prefs().edit().putString(PREFS_VIDEO_AI_OPTS, vAiSecEdit.getText() + "," + vAiFpsEdit.getText() + "," + vAiFirst
+                + "," + vAiMotionEdit.getText()).apply();
     }
 
     static final String PREFS_VIDEO_AI = "video_ai_mode";
@@ -2569,7 +2659,14 @@ public class MainActivity extends Activity {
             return;
         }
         final long seed0 = parseLong(seedEdit.getText().toString(), -1);
-        final int fps = clamp(parseInt(vFpsEdit.getText().toString(), 8), 1, 30);
+        final int fps = aiFps(), sec = aiSec(), motion = aiMotion(), firstMode = vAiFirst;
+        Bitmap firstSrc = firstMode == 1 ? lastBitmap : firstMode == 2 ? initBitmap : null;
+        if (firstMode != 0 && firstSrc == null) {
+            Toast.makeText(this, firstMode == 1 ? "表示中の画像がありません。先に画像を生成してください"
+                    : "「画像→画像」の入力画像がありません", Toast.LENGTH_LONG).show();
+            return;
+        }
+        final byte[] firstRgb = firstSrc == null ? null : bitmapToRgb(squareScaled(firstSrc, 512));
         final boolean nsfw = nsfwRestriction;
         persistInputs();
         generating = true;
@@ -2652,19 +2749,8 @@ public class MainActivity extends Activity {
                     appendLogUi("NPU 動画: セッション準備 " + (SystemClock.elapsedRealtime() - t2) / 1000 + "s（"
                             + vp.frames + " コマ " + vp.size + "px）/ " + memInfo());
                     seed = seed0 >= 0 ? seed0 : (new java.util.Random().nextLong() & 0x7fffffffL);
-                    final int steps = com.micklab.llamaimage.npu.NpuVideoAssets.STEPS;
                     t3 = SystemClock.elapsedRealtime();
-                    frames = vp.generate(prompt, steps, seed,
-                            new com.micklab.llamaimage.npu.NpuVideoPipeline.Listener() {
-                                @Override public void onStep(int step, int n, long ms) {
-                                    appendLogUi("NPU 動画: ステップ " + step + "/" + n + " " + ms + "ms");
-                                    setStatusUi("NPU 動画: ステップ " + step + "/" + n + "（" + ms / 1000.0 + "s）");
-                                }
-
-                                @Override public boolean isCancelled() {
-                                    return manager.isCancelRequested();
-                                }
-                            });
+                    frames = generateAiKeyFrames(vp, prompt, seed, firstRgb, sec, motion);
                     break;
                   } catch (Exception ex) {
                     String m = String.valueOf(ex.getMessage());
@@ -2681,13 +2767,19 @@ public class MainActivity extends Activity {
                 if (frames == null) throw new IOException("中止しました");
                 appendLogUi("NPU 動画: 生成+デコード " + (SystemClock.elapsedRealtime() - t3) / 1000.0 + "s / " + memInfo());
                 Bitmap last = null;
+                int outFrames = Math.max(2, sec * fps);
+                setStatusUi("NPU 動画: MP4 に書き出し中（" + outFrames + " コマ）…");
                 try (VideoEncoder enc = new VideoEncoder(tmp, vp.size, vp.size, fps)) {
-                    for (byte[] f : frames) {                       // as generated: no repeat
-                        last = rgbToBitmap(f, vp.size, vp.size);
+                    // key frames (V_KEY_FPS) spread over sec seconds; frames between them blended
+                    for (int i = 0; i < outFrames; i++) {
+                        double pos = (double) i * (frames.size() - 1) / (outFrames - 1);
+                        int a = (int) Math.floor(pos), b = Math.min(frames.size() - 1, a + 1);
+                        last = rgbToBitmap(blendRgb(frames.get(a), frames.get(b), (float) (pos - a)), vp.size, vp.size);
                         enc.addFrame(last);
                     }
                     enc.finish();
                 }
+                appendLogUi("NPU 動画: " + frames.size() + " コマ → " + outFrames + " コマ（" + sec + " 秒・" + fps + " fps）");
                 final Bitmap shown = last;
                 runOnUiThread(() -> {
                     lastBitmap = shown;
@@ -2745,6 +2837,63 @@ public class MainActivity extends Activity {
                 ensureModelLoaded();   // the image model was released for the test
             });
         });
+    }
+
+    /**
+     * Key frames for {@code sec} seconds at V_KEY_FPS: windows of vp.frames, each next one anchored
+     * on the previous window's last frame (its first frame = that frame, dropped as a duplicate).
+     * {@code firstRgb} (512x512) anchors the first window too; otherwise it is text-to-video.
+     */
+    private java.util.List<byte[]> generateAiKeyFrames(com.micklab.llamaimage.npu.NpuVideoPipeline vp, String prompt,
+                                                       long seed, byte[] firstRgb, int sec, int motion) throws Exception {
+        final int steps = com.micklab.llamaimage.npu.NpuVideoAssets.STEPS;
+        int windows = aiWindows(sec, vp.frames), keys = aiKeyFrames(windows, vp.frames);
+        int start = aiStartStep(motion, steps);
+        float[] anchor = firstRgb == null ? null : vp.encode(firstRgb);
+        appendLogUi("NPU 動画: " + sec + " 秒 → キーフレーム " + keys + " コマ（" + windows + " 区間）、1 枚目 "
+                + (firstRgb == null ? "プロンプトから" : "画像から") + "、動き " + motion + "（開始ステップ " + start + "/" + steps + "）");
+        java.util.List<byte[]> out = new java.util.ArrayList<>();
+        for (int w = 0; w < windows && out.size() < keys; w++) {
+            final int ww = w;
+            float[] x = vp.generateLatents(prompt, steps, seed + w, anchor, start,
+                    new com.micklab.llamaimage.npu.NpuVideoPipeline.Listener() {
+                        @Override public void onStep(int step, int n, long ms) {
+                            appendLogUi("NPU 動画: 区間 " + (ww + 1) + "/" + windows + " ステップ " + step + "/" + n + " " + ms + "ms");
+                            setStatusUi("NPU 動画: 区間 " + (ww + 1) + "/" + windows + " ステップ " + step + "/" + n
+                                    + "（" + ms / 1000.0 + "s）");
+                        }
+
+                        @Override public boolean isCancelled() {
+                            return manager.isCancelRequested();
+                        }
+                    });
+            if (x == null) return null;
+            for (int f = w == 0 ? 0 : 1; f < vp.frames && out.size() < keys; f++) {
+                if (manager.isCancelRequested()) return null;
+                byte[] rgb = vp.decodeFrame(x, f);
+                out.add(rgb);
+                if (f == vp.frames - 1 || out.size() == keys) {
+                    Bitmap b = rgbToBitmap(rgb, vp.size, vp.size);
+                    runOnUiThread(() -> showImage(b));
+                }
+            }
+            anchor = vp.frameLatent(x, vp.frames - 1);
+        }
+        return out;
+    }
+
+    static byte[] blendRgb(byte[] a, byte[] b, float t) {
+        if (t <= 0f || a == b) return a;
+        byte[] o = new byte[a.length];
+        for (int i = 0; i < a.length; i++) o[i] = (byte) Math.round((a[i] & 0xff) * (1 - t) + (b[i] & 0xff) * t);
+        return o;
+    }
+
+    /** Center-cropped to a square and scaled to {@code size}. */
+    static Bitmap squareScaled(Bitmap src, int size) {
+        int w = src.getWidth(), h = src.getHeight(), m = Math.min(w, h);
+        Bitmap sq = Bitmap.createBitmap(src, (w - m) / 2, (h - m) / 2, m, m);
+        return m == size ? sq : Bitmap.createScaledBitmap(sq, size, size, true);
     }
 
     // --- NPU video: compile progress ---------------------------------------------------------
@@ -2975,9 +3124,13 @@ public class MainActivity extends Activity {
             vModeAiButton.setText((vAiMode ? "● " : "○ ") + "AI 動画モデル（NPU）");
             vModeChainButton.setText((vAiMode ? "○ " : "● ") + "画像をつなぐ（従来）");
             vAiPanel.setVisibility(vAiMode ? View.VISIBLE : View.GONE);
+            if (vAiOptions != null) vAiOptions.setVisibility(vAiMode ? View.VISIBLE : View.GONE);
+            updateAiVideoOptions();
             vChainPanel.setVisibility(vAiMode ? View.GONE : View.VISIBLE);
-            vAiPanel.setText("試験版: AnimateDiff-Lightning（8 コマ・512px・8 ステップ）を NPU で動かします。\n"
-                    + "使い方: プロンプトを入力して「生成する」。8 コマ（約 1 秒）の動画を Movies/llamaimage に保存します。\n"
+            vAiPanel.setText("試験版: AnimateDiff-Lightning（8 コマずつ・512px・8 ステップ）を NPU で動かします。\n"
+                    + "使い方: プロンプトを入力して「生成する」。動画を Movies/llamaimage に保存します。\n"
+                    + "・1 枚目を画像で決めるには、先に画像を生成して（表示中の画像）か「画像→画像」の入力画像を選び、"
+                    + "下のボタンで切り替えます。その画像から動き出します（前回の動画の続きも作れます: 最後のコマが表示中の画像）。\n"
                     + "・初回だけ NPU 向け最適化に 1 時間以上かかります（画面をつけたまま、充電しながらがおすすめ）。"
                     + "2 回目以降は最適化済みデータを読むので、準備数十秒＋生成十数秒です。\n"
                     + "・元モデルは常に AbsoluteReality 1.8.1（2.1 GB、初回にダウンロード）。画像生成で選んだモデルとは別です"

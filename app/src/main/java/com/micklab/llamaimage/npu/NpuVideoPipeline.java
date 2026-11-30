@@ -37,7 +37,7 @@ public final class NpuVideoPipeline implements Closeable {
     }
 
     private final String[] parts;
-    private final File videoDir;
+    private final File videoDir, baseDir;
     private static final int TRAIN_STEPS = 1000;
 
     private final OrtEnvironment env = OrtEnvironment.getEnvironment();
@@ -74,6 +74,7 @@ public final class NpuVideoPipeline implements Closeable {
     public NpuVideoPipeline(File baseDir, File videoDir, Map<String, String> qnnOptions, File cacheDir,
                             NpuPipeline.Log log, java.util.Set<String> failed) throws IOException {
         this.videoDir = videoDir;
+        this.baseDir = baseDir;
         this.qnn = qnnOptions;
         this.cacheDir = cacheDir;
         this.log = log;
@@ -287,40 +288,105 @@ public final class NpuVideoPipeline implements Closeable {
 
     /** Returns {@link #frames} RGB frames (size*size*3), or null if cancelled. */
     public List<byte[]> generate(String prompt, int steps, long seed, Listener listener) throws OrtException {
-        float[] hidden;
+        float[] x = generateLatents(prompt, steps, seed, null, 0, listener);
+        if (x == null) return null;
+        List<byte[]> out = new ArrayList<>();
+        for (int f = 0; f < frames; f++) {
+            if (listener.isCancelled()) return null;
+            out.add(decodeFrame(x, f));
+        }
+        return out;
+    }
+
+    private String hiddenPrompt;
+    private float[] hiddenCache;
+
+    private float[] hidden(String prompt) throws OrtException {
+        if (prompt.equals(hiddenPrompt)) return hiddenCache;
         int[] ids = tokenizer.encode(prompt);
         try (OnnxTensor in = OnnxTensor.createTensor(env, IntBuffer.wrap(ids), new long[]{1, ClipTokenizer.LENGTH});
              OrtSession.Result r = NpuPipeline.run(textEncoder, "text_encoder", NpuPipeline.single("input_ids", in))) {
-            hidden = NpuPipeline.floats(r);
+            hiddenCache = NpuPipeline.floats(r);
+            hiddenPrompt = prompt;
+            return hiddenCache;
         }
+    }
+
+    /**
+     * Samples one window of {@link #frames} latents (frames*4*latent*latent), or null if cancelled.
+     * @param anchor    null: text-to-video. Otherwise the clean latent (4*latent*latent) of frame 0:
+     *                  every frame starts from it (img2img from step {@code startStep}) and frame 0
+     *                  is put back on it, noised to the current sigma, before every step — the
+     *                  motion module then moves the other frames away from it coherently. Used for
+     *                  "animate this image" and for chaining windows (anchor = last frame before).
+     * @param startStep first step run with an anchor (0 = from pure noise, larger = closer to the anchor).
+     */
+    public float[] generateLatents(String prompt, int steps, long seed, float[] anchor, int startStep, Listener listener)
+            throws OrtException {
+        float[] hidden = hidden(prompt);
         int[] ts = timesteps(steps);
         double[] sig = new double[steps + 1];
         for (int i = 0; i < steps; i++) sig[i] = sigmaTable[ts[i]];
         sig[steps] = 0;
-        int n = frames * 4 * latent * latent;
+        int per = 4 * latent * latent, n = frames * per;
+        int s0 = anchor == null ? 0 : Math.max(0, Math.min(steps - 1, startStep));
         float[] x = new float[n];
         Random rng = new Random(seed);
-        for (int i = 0; i < n; i++) x[i] = (float) (rng.nextGaussian() * sig[0]);   // init_noise_sigma = max sigma (trailing)
+        for (int i = 0; i < n; i++) x[i] = (float) (rng.nextGaussian() * sig[s0]);   // init_noise_sigma = max sigma (trailing)
+        float[] noise0 = null;
+        if (anchor != null) {
+            if (anchor.length != per) throw new IllegalArgumentException("anchor latent " + anchor.length + " != " + per);
+            for (int f = 0; f < frames; f++) for (int i = 0; i < per; i++) x[f * per + i] += anchor[i];
+            noise0 = new float[per];
+            for (int i = 0; i < per; i++) noise0[i] = (float) rng.nextGaussian();
+        }
         float[] in = new float[n];
-        for (int s = 0; s < steps; s++) {
+        for (int s = s0; s < steps; s++) {
             if (listener.isCancelled()) return null;
             long t0 = System.currentTimeMillis();
+            if (anchor != null) for (int i = 0; i < per; i++) x[i] = anchor[i] + (float) sig[s] * noise0[i];
             float scale = (float) (1.0 / Math.sqrt(sig[s] * sig[s] + 1.0));
             for (int i = 0; i < n; i++) in[i] = x[i] * scale;
             float[] eps = unet(in, ts[s], hidden);
             float dt = (float) (sig[s + 1] - sig[s]);
             for (int i = 0; i < n; i++) x[i] += eps[i] * dt;     // Euler, epsilon: d = eps
-            listener.onStep(s + 1, steps, System.currentTimeMillis() - t0);
+            listener.onStep(s - s0 + 1, steps - s0, System.currentTimeMillis() - t0);
         }
-        List<byte[]> out = new ArrayList<>();
+        if (anchor != null) System.arraycopy(anchor, 0, x, 0, per);
+        return x;
+    }
+
+    /** UNet passes a window takes from {@code startStep} (with an anchor) — for time estimates. */
+    public static int passes(int steps, boolean anchored, int startStep) {
+        return anchored ? steps - Math.max(0, Math.min(steps - 1, startStep)) : steps;
+    }
+
+    /** Frame {@code f}'s latent out of a window. */
+    public float[] frameLatent(float[] x, int f) {
         int per = 4 * latent * latent;
-        for (int f = 0; f < frames; f++) {
-            if (listener.isCancelled()) return null;
-            float[] one = new float[per];
-            System.arraycopy(x, f * per, one, 0, per);
-            out.add(decode(one));
+        float[] one = new float[per];
+        System.arraycopy(x, f * per, one, 0, per);
+        return one;
+    }
+
+    public byte[] decodeFrame(float[] x, int f) throws OrtException {
+        return decode(frameLatent(x, f));
+    }
+
+    private OrtSession encoder;
+
+    /** RGB (size*size*3) -> latent (4*latent*latent) with the image model's TAESD encoder (CPU). */
+    public float[] encode(byte[] rgb) throws OrtException {
+        if (encoder == null) encoder = cpuSession(new File(baseDir, "taesd_encoder.onnx"));
+        int n = size * size;
+        float[] chw = new float[3 * n];
+        for (int i = 0; i < n; i++) {
+            for (int c = 0; c < 3; c++) chw[c * n + i] = (rgb[i * 3 + c] & 0xFF) / 255f;
         }
-        return out;
+        try (OnnxTensor in = OnnxTensor.createTensor(env, FloatBuffer.wrap(chw), new long[]{1, 3, size, size});
+             OrtSession.Result r = NpuPipeline.run(encoder, "taesd_encoder", NpuPipeline.single("image", in))) {
+            return NpuPipeline.floats(r);
+        }
     }
 
     private float[] unet(float[] sample, float t, float[] hidden) throws OrtException {
@@ -574,5 +640,6 @@ public final class NpuVideoPipeline implements Closeable {
         for (OrtSession s : unet) NpuPipeline.closeQuietly(s);
         NpuPipeline.closeQuietly(textEncoder);
         NpuPipeline.closeQuietly(decoder);
+        NpuPipeline.closeQuietly(encoder);
     }
 }
