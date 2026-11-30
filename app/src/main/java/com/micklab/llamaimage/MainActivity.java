@@ -937,7 +937,17 @@ public class MainActivity extends Activity {
         logScroll.setClipToPadding(false);
         logScroll.setScrollbarFadingEnabled(false);
         logScroll.addView(logText);
-        body.addView(section("ログ", null, logScroll, true, dp(180)), marginLp(0, 12, 0, 0));
+        LinearLayout logBox = new LinearLayout(this);
+        logBox.setOrientation(LinearLayout.VERTICAL);
+        logBox.addView(logScroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(180)));
+        Button clearLog = button("ログをリセット", BTN_GHOST);
+        clearLog.setTextSize(13);
+        clearLog.setOnClickListener(v -> new AlertDialog.Builder(this).setTitle("ログをリセット")
+                .setMessage("画面のログと、次回起動時に表示される前回のログを消去します（保存済みの動画ログファイルは残ります）。")
+                .setPositiveButton("リセット", (d, w) -> clearLog())
+                .setNegativeButton("キャンセル", null).show());
+        logBox.addView(clearLog, sizedLp(ViewGroup.LayoutParams.MATCH_PARENT, dp(40), 0, 8, 0, 0));
+        body.addView(section("ログ", null, logBox, true), marginLp(0, 12, 0, 0));
 
         // Restore persisted inputs.
         SharedPreferences p = prefs();
@@ -1328,16 +1338,136 @@ public class MainActivity extends Activity {
         updateModelText();
     }
 
+    private static final int MENU_FILES = 9001;
+
+    private static String gb(long bytes) {
+        return bytes >= 1_000_000_000L ? String.format(Locale.US, "%.1f GB", bytes / 1e9)
+                : String.format(Locale.US, "%d MB", bytes / 1_000_000L);
+    }
+
+    private static String modelTitle(String id) {
+        ModelCatalog.ModelSpec s = ModelCatalog.findModel(id);
+        return s != null ? s.title : id;
+    }
+
+    /**
+     * Files on the device: downloaded models, NPU image conversions, NPU video builds (one per base
+     * model x camera motion, kept so switching back needs no re-optimization), shared downloads.
+     */
+    private void showFileManager() {
+        com.micklab.llamaimage.npu.NpuManager nm = npu();
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        list.setPadding(dp(20), dp(6), dp(20), dp(6));
+        ScrollView sv = new ScrollView(this);
+        sv.addView(list);
+        AlertDialog dlg = new AlertDialog.Builder(this).setTitle("ファイル管理").setView(sv)
+                .setPositiveButton("閉じる", null).create();
+        Runnable[] fill = new Runnable[1];
+        fill[0] = () -> {
+            list.removeAllViews();
+            list.addView(text("空き容量 " + gb(nm.freeBytes()), 13, C_TEXT2));
+            list.addView(fmHeader("ダウンロード済みモデル"));
+            for (ModelCatalog.ModelSpec spec : allSpecs()) {
+                File f = store.installedFile(spec);
+                if (f == null) continue;
+                list.addView(fmRow(spec.title, gb(f.length()) + (spec.id.equals(modelId) ? "・使用中" : ""), () -> {
+                    dlg.dismiss();
+                    confirmDeleteModel(spec);
+                }));
+            }
+            list.addView(fmHeader("NPU 用に変換した画像モデル"));
+            for (String id : nm.imageBuilds()) {
+                boolean inUse = backend == BACKEND_NPU && id.equals(modelId);
+                list.addView(fmRow(modelTitle(id), gb(nm.imageBuildBytes(id)) + (inUse ? "・使用中" : "（削除しても NPU 使用時に再変換）"),
+                        inUse ? null : () -> fmConfirm("「" + modelTitle(id) + "」の NPU 用変換と最適化を削除しますか？",
+                                () -> nm.deleteImageBuild(id), fill[0])));
+            }
+            list.addView(fmHeader("AI 動画（元モデル × カメラの動き）"));
+            TextView note = text("設定ごとに最適化済みファイルを残すため、切り替えて戻しても再最適化は不要です。"
+                    + "1 セットあたり数 GB です。", 11, C_TEXT3);
+            list.addView(note);
+            for (com.micklab.llamaimage.npu.NpuManager.VideoBuild b : nm.videoBuilds()) {
+                String cam = com.micklab.llamaimage.npu.NpuVideoAssets.camera("none".equals(b.cameraKey) ? "" : b.cameraKey)[1];
+                String state = !b.complete ? "変換途中" : b.contextBytes > 0 ? "最適化済み" : "変換のみ（初回に最適化）";
+                list.addView(fmRow(modelTitle(b.modelId) + " / カメラ: " + cam,
+                        gb(b.weightBytes + b.contextBytes) + "・" + state,
+                        () -> fmConfirm("「" + modelTitle(b.modelId) + " / " + cam + "」の動画用ファイルを削除しますか？"
+                                + "（次に使うときは変換と最適化に約 30 分かかります）",
+                                () -> nm.deleteVideoBuild(b.modelId, b.cameraKey), fill[0])));
+            }
+            list.addView(fmHeader("共通ファイル"));
+            for (java.util.Map.Entry<String, Long> e : nm.sharedFiles().entrySet()) {
+                if (e.getValue() <= 0) continue;
+                String k = e.getKey();
+                if (k.startsWith("カメラの動き ")) {
+                    String id = k.substring("カメラの動き ".length());
+                    list.addView(fmRow(k, gb(e.getValue()) + "（使うときに再取得）",
+                            () -> fmConfirm(k + " を削除しますか？", () -> nm.deleteCameraLora(id), fill[0])));
+                } else {
+                    list.addView(fmRow(k, gb(e.getValue()), null));
+                }
+            }
+        };
+        fill[0].run();
+        dlg.show();
+    }
+
+    private TextView fmHeader(String t) {
+        TextView v = text(t, 14, C_TEXT);
+        v.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        v.setPadding(0, dp(16), 0, dp(4));
+        return v;
+    }
+
+    private View fmRow(String title, String detail, Runnable onDelete) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(0, dp(4), 0, dp(4));
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.addView(text(title, 13, C_TEXT));
+        col.addView(text(detail, 11, C_TEXT3));
+        row.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        if (onDelete != null) {
+            Button del = button("削除", BTN_GHOST);
+            del.setTextSize(12);
+            del.setOnClickListener(v -> {
+                if (generating || loading) {
+                    Toast.makeText(this, "生成・読み込み中は削除できません", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                onDelete.run();
+            });
+            row.addView(del, new LinearLayout.LayoutParams(dp(72), dp(36)));
+        }
+        return row;
+    }
+
+    private void fmConfirm(String msg, Runnable action, Runnable refresh) {
+        new AlertDialog.Builder(this).setTitle("削除").setMessage(msg)
+                .setPositiveButton("削除", (d, w) -> {
+                    action.run();
+                    appendLog("ファイル管理: 削除しました — " + msg.replace("を削除しますか？", ""));
+                    refresh.run();
+                    updateAiVideoOptions();
+                })
+                .setNegativeButton("キャンセル", null).show();
+    }
+
     private void showMainMenu(View anchor) {
         PopupMenu pm = new PopupMenu(this, anchor);
         Menu m = pm.getMenu();
         m.add(0, MENU_LLM, 0, "LLM設定（翻訳）");
+        m.add(0, MENU_FILES, 0, "ファイル管理（モデル・NPU）");
         m.add(0, MENU_MANUAL, 1, "マニュアル");
         m.add(0, MENU_RIGHTS, 2, "権利・ライセンス");
         m.add(0, MENU_PRIVACY, 3, "Privacy Policy");
         pm.setOnMenuItemClickListener(item -> {
             switch (item.getItemId()) {
                 case MENU_LLM: showLlmSettingsDialog(); return true;
+                case MENU_FILES: showFileManager(); return true;
                 case MENU_MANUAL: showDocument("マニュアル", AppDocs.manual(this)); return true;
                 case MENU_RIGHTS: showDocument("権利・ライセンス", AppDocs.rights(this)); return true;
                 case MENU_PRIVACY: showDocument("Privacy Policy", AppDocs.privacy()); return true;
@@ -2432,7 +2562,25 @@ public class MainActivity extends Activity {
         for (ModelCatalog.ModelSpec m : ModelCatalog.VIDEO_BASES) if (m.id.equals(id)) return m;
         return ModelCatalog.ABSOLUTE_REALITY;
     }
-    private Button vAiFirstButton;
+    private Button vAiFirstButton, vAiMaskButton;
+    /** AI video: region that may move (512x512, over the square first frame); null = whole frame. */
+    private byte[] vAiMask;
+    private boolean vAiMaskSet;
+
+    /** The first-frame image of the current setting (null = from the prompt). */
+    private Bitmap aiFirstSource() {
+        return vAiFirst == 1 ? lastBitmap : vAiFirst == 2 ? initBitmap : null;
+    }
+
+    /** The motion range for {@code src} (512x512): painted here, else img2img's range when from the input image. */
+    private byte[] aiMotionMask(Bitmap src) {
+        if (src == null) return null;
+        if (vAiMaskSet) return vAiMask;
+        if (src == initBitmap && initMask != null) {
+            return ChangeMask.fromAlpha(squareScaled(ChangeMask.toAlpha(initMask, initBitmap.getWidth(), initBitmap.getHeight()), 512));
+        }
+        return null;
+    }
     private TextView vAiEstimate;
     private int vAiFirst;
 
@@ -2473,6 +2621,23 @@ public class MainActivity extends Activity {
             updateAiVideoOptions();
         });
         box.addView(vAiFirstButton, sizedLp(ViewGroup.LayoutParams.MATCH_PARENT, dp(44), 0, 0, 0, 0));
+        vAiMaskButton = button("", BTN_GHOST);
+        vAiMaskButton.setTextSize(13);
+        vAiMaskButton.setOnClickListener(x -> {
+            Bitmap src = aiFirstSource();
+            if (src == null) {
+                Toast.makeText(this, "1 枚目を「表示中の画像から」か「入力画像から」にすると、動かす範囲を塗って指定できます",
+                        Toast.LENGTH_LONG).show();
+                return;
+            }
+            byte[] cur = aiMotionMask(src);
+            openMaskEditor(squareScaled(src, 512), cur, m -> {
+                vAiMask = ChangeMask.isEmpty(m) ? null : m;
+                vAiMaskSet = true;   // an explicit choice (empty = whole image), also over the img2img range
+                updateAiVideoOptions();
+            });
+        });
+        box.addView(vAiMaskButton, sizedLp(ViewGroup.LayoutParams.MATCH_PARENT, dp(44), 0, 10, 0, 0));
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         vAiSecEdit = numField(o[0]);
@@ -2531,11 +2696,17 @@ public class MainActivity extends Activity {
         if (vAiFirstButton == null) return;
         if (vAiFirst == 2 && initBitmap == null) vAiFirst = 0;
         vAiFirstButton.setText(V_FIRST_LABELS[vAiFirst]);
+        if (vAiMaskButton != null) {
+            Bitmap src = aiFirstSource();
+            vAiMaskButton.setText(src == null ? "動かす範囲: 全体（画像から始めると指定可）"
+                    : aiMotionMask(src) == null ? "動かす範囲: 全体 ›"
+                    : (!vAiMaskSet ? "動かす範囲: 「画像→画像」の範囲 ›" : "動かす範囲: 指定あり ›"));
+        }
         if (vAiBaseButton != null) vAiBaseButton.setText("元モデル: " + videoBase().title);
         if (vAiCameraButton != null) {
             String cam = prefs().getString(PREFS_VIDEO_AI_CAMERA, "");
             vAiCameraButton.setText("カメラの動き: " + com.micklab.llamaimage.npu.NpuVideoAssets.camera(cam)[1]
-                    + (npu().isVideoBuilt(videoBase().id, videoBase().sha256, cam) ? "" : "（切替時に再最適化 約 30 分）"));
+                    + (npu().isVideoBuilt(videoBase().id, videoBase().sha256, cam) ? "（準備済み）" : "（初回のみ変換・最適化 約 30 分）"));
         }
         if (vDiagButton != null) vDiagButton.setText(onOff("生成後に精度診断（NPU と CPU を比較、数分）", vDiagnose));
         int sec = aiSec(), fps = aiFps(), frames = 8, steps = com.micklab.llamaimage.npu.NpuVideoAssets.STEPS;
@@ -2573,7 +2744,7 @@ public class MainActivity extends Activity {
     /** Changing this runs the precision check once automatically after the next NPU video. */
     static final String DIAG_ONCE = "2026-11-30b";
     /** Shown at the start of each video log: which build made it. */
-    static final String VIDEO_BUILD = "2026-12-01c（カメラの動き）";
+    static final String VIDEO_BUILD = "2026-12-01d（先読み・設定別キャッシュ）";
     private boolean vDiagnose;
     private Button vDiagButton;
     static final String PREFS_NPU_VIDEO_LOG = "npu_video_log";   // uri \n name of the last test log
@@ -2723,6 +2894,7 @@ public class MainActivity extends Activity {
             return;
         }
         final byte[] firstRgb = firstSrc == null ? null : bitmapToRgb(squareScaled(firstSrc, 512));
+        final byte[] motionMask = aiMotionMask(firstSrc);
         final boolean nsfw = nsfwRestriction;
         persistInputs();
         generating = true;
@@ -2761,7 +2933,6 @@ public class MainActivity extends Activity {
                 appendLogUi("NPU 動画: 画像モデルを解放 / " + memInfo());
                 com.micklab.llamaimage.npu.NpuManager nm = npu();
                 nm.ensureAssets(this::setStatusUi);
-                nm.deleteOtherVideoBuilds(spec.id);   // a video UNet built from another checkpoint (GBs)
                 if (!nm.isBuilt(spec.id, spec.sha256)) {
                     appendLogUi("NPU 動画: " + spec.title + " を NPU 用に変換（テキストエンコーダ・トークナイザを共用）");
                     nm.ensureBuilt(spec.id, file, spec.sha256, this::setStatusUi);
@@ -2784,11 +2955,12 @@ public class MainActivity extends Activity {
                     setStatusUi("NPU 動画: セッション準備中…");
                     long t2 = SystemClock.elapsedRealtime();
                     vcModelId = spec.id;
+                    vcCamera = camera;
                     com.micklab.llamaimage.npu.NpuPipeline.compileLogInfo = true;
                     java.util.Set<String> failed = loadVideoFailed();
                     if (!failed.isEmpty()) appendLogUi("NPU 動画: 前回までに失敗したパート " + failed.size() + " 個は最後にもう一度試します: " + failed);
                     try {
-                        vp = nm.openVideo(spec.id, new com.micklab.llamaimage.npu.NpuPipeline.Log() {
+                        vp = nm.openVideo(spec.id, camera, new com.micklab.llamaimage.npu.NpuPipeline.Log() {
                             @Override public void log(String msg) {
                                 appendLogUi(msg + " / " + memInfo());
                             }
@@ -2811,14 +2983,17 @@ public class MainActivity extends Activity {
                             + vp.frames + " コマ " + vp.size + "px）/ " + memInfo());
                     seed = seed0 >= 0 ? seed0 : (new java.util.Random().nextLong() & 0x7fffffffL);
                     t3 = SystemClock.elapsedRealtime();
-                    frames = generateAiKeyFrames(vp, prompt, seed, firstRgb, sec, motion);
+                    frames = generateAiKeyFrames(vp, prompt, seed, firstRgb, motionMask, sec, motion);
                     break;
                   } catch (Exception ex) {
                     String m = String.valueOf(ex.getMessage());
                     boolean transientNpu = m.contains("SSR") || m.contains("1007");
                     if (attempt > 0 || !transientNpu || manager.isCancelRequested()) throw ex;
                     appendLogUi("NPU 動画: NPU が一時的に失敗しました（" + (m.contains("SSR") ? "SSR" : "1007")
-                            + "）。すべて閉じて読み込み直します / " + memInfo());
+                            + "）。すべて閉じて読み込み直します"
+                            + (com.micklab.llamaimage.npu.NpuVideoPipeline.prefetch ? "（先読みを止めます）" : "")
+                            + " / " + memInfo());
+                    com.micklab.llamaimage.npu.NpuVideoPipeline.prefetch = false;   // two contexts at once: suspect
                     if (vp != null) { vp.close(); vp = null; }
                     prefs().edit().putBoolean(PREFS_NPU_VIDEO_PENDING, true).commit();
                     System.gc();
@@ -2910,11 +3085,22 @@ public class MainActivity extends Activity {
      * {@code firstRgb} (512x512) anchors the first window too; otherwise it is text-to-video.
      */
     private java.util.List<byte[]> generateAiKeyFrames(com.micklab.llamaimage.npu.NpuVideoPipeline vp, String prompt,
-                                                       long seed, byte[] firstRgb, int sec, int motion) throws Exception {
+                                                       long seed, byte[] firstRgb, byte[] mask512, int sec, int motion)
+            throws Exception {
         final int steps = com.micklab.llamaimage.npu.NpuVideoAssets.STEPS;
         int windows = aiWindows(sec, vp.frames), keys = aiKeyFrames(windows, vp.frames);
         int start = aiStartStep(motion, steps);
         float[] anchor = firstRgb == null ? null : vp.encode(firstRgb);
+        byte[] pixMask = null;   // feathered, for compositing the decoded frames over the first one
+        if (anchor != null && mask512 != null && vp.size == 512) {
+            vp.setMotionMask(latentMask(mask512, 512, vp.latent));
+            pixMask = ChangeMask.feather(mask512, 512, 512, 6);
+            int on = 0;
+            for (byte b : mask512) if ((b & 0xff) >= 128) on++;
+            appendLogUi("NPU 動画: 動かす範囲 " + Math.round(on * 100f / mask512.length) + "%（範囲外は 1 枚目のまま）");
+        } else {
+            vp.setMotionMask(null);
+        }
         appendLogUi("NPU 動画: " + sec + " 秒 → キーフレーム " + keys + " コマ（" + windows + " 区間）、1 枚目 "
                 + (firstRgb == null ? "プロンプトから" : "画像から") + "、動き " + motion + "（開始ステップ " + start + "/" + steps + "）");
         java.util.List<byte[]> out = new java.util.ArrayList<>();
@@ -2936,6 +3122,7 @@ public class MainActivity extends Activity {
             for (int f = w == 0 ? 0 : 1; f < vp.frames && out.size() < keys; f++) {
                 if (manager.isCancelRequested()) return null;
                 byte[] rgb = vp.decodeFrame(x, f);
+                if (pixMask != null) rgb = compositeRgb(rgb, firstRgb, pixMask);
                 out.add(rgb);
                 if (f == vp.frames - 1 || out.size() == keys) {
                     Bitmap b = rgbToBitmap(rgb, vp.size, vp.size);
@@ -2945,6 +3132,40 @@ public class MainActivity extends Activity {
             anchor = vp.frameLatent(x, vp.frames - 1);
         }
         return out;
+    }
+
+    /** 512 mask -> latent mask (area average, grown by one latent pixel so the edge can move), 0..1. */
+    static float[] latentMask(byte[] m, int size, int latent) {
+        int k = size / latent;
+        float[] avg = new float[latent * latent];
+        for (int y = 0; y < size; y++)
+            for (int x = 0; x < size; x++) avg[(y / k) * latent + x / k] += (m[y * size + x] & 0xff) / 255f;
+        for (int i = 0; i < avg.length; i++) avg[i] /= k * k;
+        float[] out = new float[avg.length];
+        for (int y = 0; y < latent; y++)
+            for (int x = 0; x < latent; x++) {
+                float v = 0;
+                for (int dy = -1; dy <= 1; dy++)
+                    for (int dx = -1; dx <= 1; dx++) {
+                        int yy = y + dy, xx = x + dx;
+                        if (yy >= 0 && yy < latent && xx >= 0 && xx < latent) v = Math.max(v, avg[yy * latent + xx]);
+                    }
+                out[y * latent + x] = Math.min(1f, v);
+            }
+        return out;
+    }
+
+    /** gen * m + orig * (1 - m) on RGB bytes (m per pixel, 0..255). */
+    static byte[] compositeRgb(byte[] gen, byte[] orig, byte[] m) {
+        byte[] o = new byte[gen.length];
+        for (int i = 0; i < m.length; i++) {
+            int a = m[i] & 0xff;
+            for (int c = 0; c < 3; c++) {
+                int j = i * 3 + c;
+                o[j] = (byte) (((gen[j] & 0xff) * a + (orig[j] & 0xff) * (255 - a) + 127) / 255);
+            }
+        }
+        return o;
     }
 
     static byte[] blendRgb(byte[] a, byte[] b, float t) {
@@ -2966,10 +3187,10 @@ public class MainActivity extends Activity {
     // part i/n and its size, elapsed time (part / total), an ETA from the measured s/MB (earlier
     // parts of this run, else the last run's rate), live memory, and the newest ORT/QNN log line
     // (INFO while compiling, read back from this app's own logcat; best effort).
-    private String vcModelId;
+    private String vcModelId, vcCamera = "";
 
     private int vPartMb(String part) {
-        int mb = vcModelId == null ? 0 : npu().videoPartMb(vcModelId, part);
+        int mb = vcModelId == null ? 0 : npu().videoPartMb(vcModelId, vcCamera, part);
         return mb > 0 ? mb : 500;
     }
     private static final String PREFS_NPU_VIDEO_RATE = "npu_video_s_per_mb";
@@ -4687,6 +4908,14 @@ public class MainActivity extends Activity {
             logText.setText(t.subSequence(t.length() - MAX_LOG_CHARS / 2, t.length()));
         }
         logScroll.post(() -> logScroll.scrollTo(0, logText.getHeight()));
+    }
+
+    private void clearLog() {
+        logText.setText("");
+        new File(getFilesDir(), APP_LOG).delete();
+        new File(getFilesDir(), APP_LOG + ".1").delete();
+        persistLog("==== ログをリセット ====");
+        Toast.makeText(this, "ログをリセットしました", Toast.LENGTH_SHORT).show();
     }
 
     private void appendLogUi(String msg) {

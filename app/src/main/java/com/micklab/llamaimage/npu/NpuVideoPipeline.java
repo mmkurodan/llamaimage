@@ -286,6 +286,64 @@ public final class NpuVideoPipeline implements Closeable {
         if (s != unet[p]) NpuPipeline.closeQuietly(s);
     }
 
+    /**
+     * Prefetch: part p+1 is opened on a background thread while part p runs, so the ~8 s of context
+     * loading per UNet pass overlaps the HTP compute (at most two contexts are loaded at once).
+     * Turned off for the process after an NPU failure with it on (see MainActivity's retry).
+     */
+    public static volatile boolean prefetch = true;
+    private final java.util.concurrent.ExecutorService loader = java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "npu-video-prefetch");
+        t.setDaemon(true);
+        return t;
+    });
+    private java.util.concurrent.Future<OrtSession> pending;
+    private int pendingPart = -1, prefetchFailures;
+    /** Per pass: time waiting for a part to load / running / closing (ms). */
+    private long waitMs, runMs, closeMs;
+
+    private void startPrefetch(int p) {
+        if (!prefetch || prefetchFailures >= 2 || pending != null || unet[p] != null || qnn == null) return;
+        final File model = new File(videoDir, parts[p] + ".onnx");
+        pendingPart = p;
+        pending = loader.submit(() -> NpuPipeline.open(model, qnn, cacheDir, log, false));
+    }
+
+    /** Part p: the prefetched session if it is p, else opened now. */
+    private OrtSession take(int p) throws OrtException {
+        if (pending != null) {
+            java.util.concurrent.Future<OrtSession> f = pending;
+            int q = pendingPart;
+            pending = null;
+            pendingPart = -1;
+            OrtSession s = null;
+            try {
+                s = f.get();
+            } catch (java.util.concurrent.ExecutionException e) {
+                prefetchFailures++;
+                log.log("NPU 動画: " + parts[q] + " の先読みに失敗（読み込み直します）: " + e.getCause());
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("中断されました", e);
+            }
+            if (q == p && s != null) return s;
+            NpuPipeline.closeQuietly(s);
+        }
+        return session(p);
+    }
+
+    /** Closes a prefetched part nobody will use (end of a window, before diagnose, close). */
+    public void dropPrefetch() {
+        if (pending == null) return;
+        java.util.concurrent.Future<OrtSession> f = pending;
+        pending = null;
+        pendingPart = -1;
+        try {
+            NpuPipeline.closeQuietly(f.get());
+        } catch (Exception ignore) {
+        }
+    }
+
     /** The video asset set this build expects (failed-part records are kept per set). */
     public static String assetsVersion() {
         return NpuVideoAssets.VERSION;
@@ -383,10 +441,12 @@ public final class NpuVideoPipeline implements Closeable {
             for (int i = 0; i < per; i++) noise0[i] = (float) rng.nextGaussian();
         }
         float[] in = new float[n];
+        try {
         for (int s = s0; s < steps; s++) {
             if (listener.isCancelled()) return null;
             long t0 = System.currentTimeMillis();
             if (anchor != null) for (int i = 0; i < per; i++) x[i] = anchor[i] + (float) sig[s] * noise0[i];
+            if (anchor != null && motionMask != null) keepStatic(x, anchor, noise0, (float) sig[s]);
             float scale = (float) (1.0 / Math.sqrt(sig[s] * sig[s] + 1.0));
             for (int i = 0; i < n; i++) in[i] = x[i] * scale;
             float[] eps = unet(in, ts[s], hidden);
@@ -398,8 +458,37 @@ public final class NpuVideoPipeline implements Closeable {
             for (int i = 0; i < n; i++) x[i] += eps[i] * dt;     // Euler, epsilon: d = eps
             listener.onStep(s - s0 + 1, steps - s0, System.currentTimeMillis() - t0);
         }
+        } finally {
+            dropPrefetch();   // part 0 of a step that will not come (the next window prefetches again)
+        }
         if (anchor != null) System.arraycopy(anchor, 0, x, 0, per);
+        if (anchor != null && motionMask != null) keepStatic(x, anchor, noise0, 0f);
         return x;
+    }
+
+    /** latent x latent, 1 = may move, 0 = kept as the anchor (null = everything moves). */
+    private float[] motionMask;
+
+    /** Limits motion to a region (like img2img's change range); needs an anchor (first frame). */
+    public void setMotionMask(float[] mask) {
+        if (mask != null && mask.length != latent * latent)
+            throw new IllegalArgumentException("mask " + mask.length + " != " + latent * latent);
+        motionMask = mask;
+    }
+
+    /** Outside the mask every frame is reset to the anchor (at noise level sig, same noise for all frames). */
+    private void keepStatic(float[] x, float[] anchor, float[] noise0, float sig) {
+        int ll = latent * latent, per = 4 * ll;
+        for (int f = 1; f < frames; f++) {
+            for (int c = 0; c < 4; c++) {
+                for (int i = 0; i < ll; i++) {
+                    float m = motionMask[i];
+                    if (m >= 1f) continue;
+                    int k = c * ll + i, j = f * per + k;
+                    x[j] = m * x[j] + (1f - m) * (anchor[k] + sig * noise0[k]);
+                }
+            }
+        }
     }
 
     /** UNet passes a window takes from {@code startStep} (with an anchor) — for time estimates. */
@@ -443,8 +532,12 @@ public final class NpuVideoPipeline implements Closeable {
             vals.put("timestep", OnnxTensor.createTensor(env, FloatBuffer.wrap(new float[]{t}), new long[]{1}));
             vals.put("encoder_hidden_states", OnnxTensor.createTensor(env, FloatBuffer.wrap(hidden),
                     new long[]{1, ClipTokenizer.LENGTH, NpuPipeline.HIDDEN}));
+            waitMs = runMs = closeMs = 0;
             for (int p = 0; p < unet.length; p++) {
-                OrtSession s = session(p);
+                long a = System.currentTimeMillis();
+                OrtSession s = take(p);
+                long b = System.currentTimeMillis();
+                startPrefetch((p + 1) % unet.length);   // the next part (after the last: part 0 of the next step)
                 try {
                     Map<String, OnnxTensor> in = new HashMap<>();
                     for (String name : s.getInputNames()) {
@@ -454,10 +547,16 @@ public final class NpuVideoPipeline implements Closeable {
                     }
                     vals.putAll(runPart(s, parts[p], in, results, false));
                 } finally {
+                    long c = System.currentTimeMillis();
                     release(p, s);
+                    waitMs += b - a;
+                    runMs += c - b;
+                    closeMs += System.currentTimeMillis() - c;
                 }
                 freeDead(p, vals, results);
             }
+            log.log("NPU 動画: UNet 1 回 読込待ち " + waitMs + "ms / 実行 " + runMs + "ms / 解放 " + closeMs + "ms"
+                    + (prefetch && prefetchFailures < 2 ? "（先読みあり）" : "（先読みなし）"));
             OnnxTensor out = vals.get("noise_pred");
             if (out == null) throw new IllegalStateException("noise_pred がありません");
             FloatBuffer fb = out.getFloatBuffer();
@@ -602,6 +701,7 @@ public final class NpuVideoPipeline implements Closeable {
              OrtSession.Result r = NpuPipeline.run(textEncoder, "text_encoder", NpuPipeline.single("input_ids", in))) {
             hidden = NpuPipeline.floats(r);
         }
+        dropPrefetch();
         int t = timesteps(4)[0];
         double s0 = sigmaTable[t];
         int n = frames * 4 * latent * latent;
@@ -690,6 +790,8 @@ public final class NpuVideoPipeline implements Closeable {
 
     @Override
     public void close() {
+        dropPrefetch();
+        loader.shutdownNow();
         for (OrtSession s : unet) NpuPipeline.closeQuietly(s);
         NpuPipeline.closeQuietly(textEncoder);
         NpuPipeline.closeQuietly(decoder);
