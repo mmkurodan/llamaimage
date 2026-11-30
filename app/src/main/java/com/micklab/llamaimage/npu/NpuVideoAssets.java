@@ -100,7 +100,7 @@ public final class NpuVideoAssets {
             {"rolling-anticlockwise", "左回転", "f1452d0719ec533bf236dffc3c68f1722245fa1c", "77387320", "8dea8feb847aeea91959e2d9f316ca97238b09e0ce01fbc8f7e1c4c534edfc29"},
     };
 
-    static String[] camera(String id) {
+    public static String[] camera(String id) {
         for (String[] c : CAMERAS) if (c[0].equals(id == null ? "" : id)) return c;
         return CAMERAS[0];
     }
