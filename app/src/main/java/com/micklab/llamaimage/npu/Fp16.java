@@ -29,4 +29,16 @@ final class Fp16 {
         if (rem > 0x1000 || (rem == 0x1000 && (half & 1) != 0)) half++;   // may carry into exponent: correct
         return (short) (sign | half);
     }
+
+    /** IEEE 754 half -> float32 (exact). */
+    static float toFloat(short h) {
+        int sign = (h & 0x8000) << 16, exp = (h >>> 10) & 0x1F, mant = h & 0x3FF;
+        if (exp == 0) {
+            if (mant == 0) return Float.intBitsToFloat(sign);
+            float v = mant / 1024f / 16384f;                 // subnormal: mant * 2^-24
+            return sign != 0 ? -v : v;
+        }
+        if (exp == 0x1F) return Float.intBitsToFloat(sign | 0x7F800000 | (mant << 13));
+        return Float.intBitsToFloat(sign | ((exp - 15 + 127) << 23) | (mant << 13));
+    }
 }

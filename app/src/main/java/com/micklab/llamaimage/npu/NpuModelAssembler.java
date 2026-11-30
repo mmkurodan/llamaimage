@@ -42,6 +42,15 @@ public final class NpuModelAssembler {
      */
     public static File assemble(File templateDir, String name, File checkpoint, File motion, File outDir,
                                 Progress progress) throws IOException {
+        return assemble(templateDir, name, checkpoint, motion, null, outDir, progress);
+    }
+
+    /**
+     * @param motionLora optional AnimateDiff motion LoRA (diffusers format, e.g. camera zoom / pan):
+     *                   merged into the motion module weights, W += up @ down.
+     */
+    public static File assemble(File templateDir, String name, File checkpoint, File motion, File motionLora,
+                                File outDir, Progress progress) throws IOException {
         JSONObject map;
         try {
             map = new JSONObject(IoUtil.readString(new File(templateDir, name + ".map.json")));
@@ -63,6 +72,7 @@ public final class NpuModelAssembler {
         File tmpWeights = new File(outDir, weightsName + ".tmp");
         try (SafetensorsFile ck = new SafetensorsFile(checkpoint);
              SafetensorsFile mo = motion != null ? new SafetensorsFile(motion) : null;
+             SafetensorsFile lo = motionLora != null ? new SafetensorsFile(motionLora) : null;
              FileOutputStream fos = new FileOutputStream(tmpWeights);
              FileChannel out = fos.getChannel()) {
             long written = 0;
@@ -80,6 +90,7 @@ public final class NpuModelAssembler {
                 long offset = t.getLong("offset"), length = t.getLong("length");
                 if (offset != written) throw new IOException("map のオフセットが不連続です: " + t.getString("name"));
                 short[] v = src.readFp16(key);
+                if (lo != null && src == mo) v = mergeLora(lo, key, v);
                 if ((long) v.length * 2 != length) {
                     throw new IOException("テンソルの大きさが一致しません（SD1.5 系ではないモデル？）: " + key);
                 }
@@ -122,5 +133,36 @@ public final class NpuModelAssembler {
         IoUtil.move(tmpWeights, weights);
         IoUtil.move(tmpModel, model);
         return model;
+    }
+
+    /**
+     * Motion module key "X.attn1.to_k.weight" / "X.attn1.to_out.0.weight" -> LoRA pair
+     * "unet.X.attn1.processor.to_k_lora.{down,up}.weight"; returns {@code w} with up @ down added.
+     */
+    static short[] mergeLora(SafetensorsFile lora, String key, short[] w) throws IOException {
+        String base;
+        if (key.endsWith(".to_out.0.weight")) base = key.substring(0, key.length() - ".to_out.0.weight".length()) + ".processor.to_out_lora";
+        else if (key.matches(".*\\.to_[qkv]\\.weight")) {
+            int d = key.lastIndexOf(".to_");
+            base = key.substring(0, d) + ".processor" + key.substring(d, d + 5) + "_lora";
+        } else return w;
+        String dk = "unet." + base + ".down.weight", uk = "unet." + base + ".up.weight";
+        SafetensorsFile.Entry de = lora.entries.get(dk), ue = lora.entries.get(uk);
+        if (de == null || ue == null) return w;
+        int r = (int) de.shape[0], in = (int) de.shape[1], out = (int) ue.shape[0];
+        if ((long) in * out != w.length || ue.shape[1] != r) throw new IOException("LoRA の形が一致しません: " + key);
+        float[] down = lora.readF32(dk), up = lora.readF32(uk);
+        short[] o = new short[w.length];
+        float[] row = new float[in];
+        for (int i = 0; i < out; i++) {
+            java.util.Arrays.fill(row, 0f);
+            for (int k = 0; k < r; k++) {
+                float u = up[i * r + k];
+                if (u == 0f) continue;
+                for (int j = 0, dOff = k * in; j < in; j++) row[j] += u * down[dOff + j];
+            }
+            for (int j = 0; j < in; j++) o[i * in + j] = Fp16.fromFloat(Fp16.toFloat(w[i * in + j]) + row[j]);
+        }
+        return o;
     }
 }

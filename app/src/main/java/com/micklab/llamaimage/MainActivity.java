@@ -2419,11 +2419,12 @@ public class MainActivity extends Activity {
     static final int V_KEY_FPS = 8;
     private LinearLayout vAiOptions;
     private EditText vAiSecEdit, vAiFpsEdit, vAiMotionEdit;
-    private Button vAiBaseButton;
+    private Button vAiBaseButton, vAiCameraButton;
+    static final String PREFS_VIDEO_AI_CAMERA = "video_ai_camera";
     static final String PREFS_VIDEO_AI_BASE = "video_ai_base";
     /** Added to the (translated) video prompt: Lightning at CFG 1 with a short prompt looks burnt. */
-    static final String V_SUFFIX_PHOTO = ", photo, natural colors, soft lighting, high quality, detailed";
-    static final String V_SUFFIX_ANIME = ", masterpiece, best quality, soft colors, detailed";
+    static final String V_SUFFIX_PHOTO = ", dynamic motion, photo, natural colors, soft lighting, high quality, detailed";
+    static final String V_SUFFIX_ANIME = ", dynamic motion, masterpiece, best quality, soft colors, detailed";
 
     /** The selected base checkpoint for the AI video (default AbsoluteReality 1.8.1). */
     private ModelCatalog.ModelSpec videoBase() {
@@ -2450,6 +2451,17 @@ public class MainActivity extends Activity {
             updateAiVideoOptions();
         });
         box.addView(vAiBaseButton, sizedLp(ViewGroup.LayoutParams.MATCH_PARENT, dp(44), 0, 0, 0, 10));
+        vAiCameraButton = button("", BTN_GHOST);
+        vAiCameraButton.setTextSize(13);
+        vAiCameraButton.setOnClickListener(x -> {
+            String[][] cams = com.micklab.llamaimage.npu.NpuVideoAssets.CAMERAS;
+            String cur = prefs().getString(PREFS_VIDEO_AI_CAMERA, "");
+            int i = 0;
+            while (i < cams.length && !cams[i][0].equals(cur)) i++;
+            prefs().edit().putString(PREFS_VIDEO_AI_CAMERA, cams[(i + 1) % cams.length][0]).apply();
+            updateAiVideoOptions();
+        });
+        box.addView(vAiCameraButton, sizedLp(ViewGroup.LayoutParams.MATCH_PARENT, dp(44), 0, 0, 0, 10));
         vAiFirstButton = button("", BTN_GHOST);
         vAiFirstButton.setTextSize(13);
         vAiFirstButton.setOnClickListener(x -> {
@@ -2520,6 +2532,11 @@ public class MainActivity extends Activity {
         if (vAiFirst == 2 && initBitmap == null) vAiFirst = 0;
         vAiFirstButton.setText(V_FIRST_LABELS[vAiFirst]);
         if (vAiBaseButton != null) vAiBaseButton.setText("元モデル: " + videoBase().title);
+        if (vAiCameraButton != null) {
+            String cam = prefs().getString(PREFS_VIDEO_AI_CAMERA, "");
+            vAiCameraButton.setText("カメラの動き: " + com.micklab.llamaimage.npu.NpuVideoAssets.camera(cam)[1]
+                    + (npu().isVideoBuilt(videoBase().id, videoBase().sha256, cam) ? "" : "（切替時に再最適化 約 30 分）"));
+        }
         if (vDiagButton != null) vDiagButton.setText(onOff("生成後に精度診断（NPU と CPU を比較、数分）", vDiagnose));
         int sec = aiSec(), fps = aiFps(), frames = 8, steps = com.micklab.llamaimage.npu.NpuVideoAssets.STEPS;
         int win = aiWindows(sec, frames), keys = aiKeyFrames(win, frames);
@@ -2556,7 +2573,7 @@ public class MainActivity extends Activity {
     /** Changing this runs the precision check once automatically after the next NPU video. */
     static final String DIAG_ONCE = "2026-11-30b";
     /** Shown at the start of each video log: which build made it. */
-    static final String VIDEO_BUILD = "2026-12-01b（全パート都度読込）";
+    static final String VIDEO_BUILD = "2026-12-01c（カメラの動き）";
     private boolean vDiagnose;
     private Button vDiagButton;
     static final String PREFS_NPU_VIDEO_LOG = "npu_video_log";   // uri \n name of the last test log
@@ -2749,7 +2766,10 @@ public class MainActivity extends Activity {
                 }
                 long t1 = SystemClock.elapsedRealtime();
                 nm.ensureVideoAssets(this::setStatusUi);
-                nm.ensureVideoBuilt(spec.id, file, spec.sha256, this::setStatusUi);
+                String camera = prefs().getString(PREFS_VIDEO_AI_CAMERA, "");
+                if (!nm.isVideoBuilt(spec.id, spec.sha256, camera)) appendLogUi("NPU 動画: 動画用 UNet を作成（カメラの動き: "
+                        + com.micklab.llamaimage.npu.NpuVideoAssets.camera(camera)[1] + "）→ NPU 向け最適化をやり直します");
+                nm.ensureVideoBuilt(spec.id, file, spec.sha256, camera, this::setStatusUi);
                 appendLogUi("NPU 動画: ファイル準備 " + (SystemClock.elapsedRealtime() - t1) / 1000 + "s / " + memInfo());
                 prefs().edit().putBoolean(PREFS_NPU_VIDEO_PENDING, true).commit();   // killed while compiling?
                 java.util.List<byte[]> frames = null;
@@ -3179,7 +3199,9 @@ public class MainActivity extends Activity {
                     + "・元モデルは下のボタンで選べます（写実: AbsoluteReality / Photon / Juggernaut、アニメ: ToonYou）。"
                     + "画像生成で選んだモデルとは別です（LCM 系だと色が焼けるため）。切り替えると初回にダウンロード（約 2 GB）と"
                     + "NPU 向け最適化（約 30 分）をやり直します（前のモデルの動画用データは消えます）。"
-                    + "プロンプトには画質を上げる言葉を自動で足します。Snapdragon 端末が必要です。\n"
+                    + "プロンプトには画質を上げる言葉を自動で足します。動きを大きくするには、プロンプトに動作を具体的に書く"
+                    + "（例: くるくる回る、袖がなびく）か、「カメラの動き」（ズーム・パン・チルト・回転）を選んでください"
+                    + "（切り替えると NPU 向け最適化を約 30 分やり直します）。Snapdragon 端末が必要です。\n"
                     + "・終わるとダイアログが出ます。「ログを共有」で詳しいログを送れます。\n"
                     + "（このボタンの長押し: 最適化に失敗したパートの記録を消去）");
         }

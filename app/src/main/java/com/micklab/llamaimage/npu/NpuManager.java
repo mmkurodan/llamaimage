@@ -202,9 +202,40 @@ public final class NpuManager {
 
     /** Builds the video UNet for {@code modelId} (checkpoint + motion module, ~2.6 GB). Blocking. */
     public void ensureVideoBuilt(String modelId, File checkpoint, String ckptSha, Status status) throws IOException {
+        ensureVideoBuilt(modelId, checkpoint, ckptSha, "", status);
+    }
+
+    /** Is the video UNet for {@code modelId} built with camera motion {@code cameraId}? */
+    public boolean isVideoBuilt(String modelId, String ckptSha, String cameraId) {
+        try {
+            File stamp = new File(videoDir(modelId), ".built");
+            return stamp.isFile() && IoUtil.readString(stamp).equals(videoStamp(ckptSha, cameraId));
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
+    private static String videoStamp(String ckptSha, String cameraId) {
+        return NpuVideoAssets.VERSION + " " + ckptSha + (cameraId == null || cameraId.isEmpty() ? "" : " camera=" + cameraId);
+    }
+
+    /** The camera motion LoRA file (downloaded on first use, 77 MB), or null for none. */
+    private File cameraLora(String cameraId, Status status) throws IOException {
+        String[] c = NpuVideoAssets.camera(cameraId);
+        if (c[2] == null) return null;
+        File f = new File(root(), "motion-lora/" + c[0] + ".safetensors");
+        if (!f.getParentFile().isDirectory() && !f.getParentFile().mkdirs()) throw new IOException("作成できません: " + f.getParentFile());
+        fetch("https://huggingface.co/guoyww/animatediff-motion-lora-" + c[0] + "/resolve/" + c[2]
+                + "/diffusion_pytorch_model.safetensors", f, Long.parseLong(c[3]), c[4], status);
+        return f;
+    }
+
+    /** Same, with a camera motion LoRA merged into the motion module ("" = none). */
+    public void ensureVideoBuilt(String modelId, File checkpoint, String ckptSha, String cameraId, Status status)
+            throws IOException {
         File out = videoDir(modelId);
         File stamp = new File(out, ".built");
-        String want = NpuVideoAssets.VERSION + " " + ckptSha;
+        String want = videoStamp(ckptSha, cameraId);
         try {
             if (stamp.isFile() && IoUtil.readString(stamp).equals(want)) return;
         } catch (IOException ignore) {
@@ -214,9 +245,10 @@ public final class NpuManager {
         File assets = videoAssetDir();
         String[] parts = NpuVideoPipeline.partsIn(assets, ".map.json");
         if (parts.length == 0) throw new IOException("動画用テンプレートがありません");
+        File lora = cameraLora(cameraId, status);
         for (int i = 0; i < parts.length; i++) {
             String label = "動画 UNet " + (i + 1) + "/" + parts.length;
-            NpuModelAssembler.assemble(assets, parts[i], checkpoint, motionFile(), out,
+            NpuModelAssembler.assemble(assets, parts[i], checkpoint, motionFile(), lora, out,
                     p -> status.onStatus("NPU 用に変換中（" + label + "） " + p + "%"));
         }
         IoUtil.copy(new File(assets, "taesd_decoder_video.onnx"), new File(out, "taesd_decoder_video.onnx"));

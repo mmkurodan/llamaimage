@@ -83,6 +83,28 @@ public final class NpuVideoAssets {
     static final long MOTION_SIZE = 907702248L;
     static final String MOTION_SHA256 = "849e93641e2ae7dde37fb312747a5e8671920bddf5a8d27757ac7b1699571a96";
 
+    /**
+     * Camera motion LoRAs (guoyww/animatediff-motion-lora-*, diffusers format, 77 MB each), merged
+     * into the motion module when the video UNet is built: {id, label, HF revision, size, sha256}.
+     * CI (Java CPU, 2026-12-01): zoom-in / pan-left give clear camera motion at full quality.
+     */
+    public static final String[][] CAMERAS = {
+            {"", "なし", null, null, null},
+            {"zoom-in", "ズームイン", "6a8aaab901694b3f9b6a1e5fb54d7e19bc4a3b0d", "77387320", "d589471a1c4048c4d3f1526ab29a3ddb6177eb3dcc336502d084285a09600396"},
+            {"zoom-out", "ズームアウト", "68f1d1832ed2ab77a635dc19c60a260fb6bc3fda", "77387320", "70859099d5acf752b4a172cd5ca9da100eb9e4f7d487a32cfeb6272924d94cf8"},
+            {"pan-left", "左へパン", "57c8d50da6d779dd5c3135ad16fcb86eb1ef158f", "77387320", "91c587751d6ce183f1d887b0685e137cd506fe57fbdbf73c2c957f608723c6d8"},
+            {"pan-right", "右へパン", "cbca17e1fc506ace6b9d943d4a3371d1270f6479", "77387320", "f86c289d8971f61730abc5609fd07aa9ff3439b47e02e39f0c4f55755b7c445d"},
+            {"tilt-up", "上へチルト", "c3908a3c2ee00f43f8f1f650083408ca922af56f", "77387320", "39cb2ad5e115102863c283ed827101596a1318316ede9dbe8d420482715f2a41"},
+            {"tilt-down", "下へチルト", "81bfb4ddcc2d8d69c91c442c17ce7c2ab355a5fd", "77387320", "22c31ad2e21f04c80296fd72dadc3645752a54fd80bd661d870f412291d9fc7d"},
+            {"rolling-clockwise", "右回転", "c7cb166bc8f55cbaa9ee1abe1dfbe53fa05b9905", "77387320", "0a4bb44a4b078721db3749aaa12f9c4fd0f360f82a7876be327d70ec3ad5d330"},
+            {"rolling-anticlockwise", "左回転", "f1452d0719ec533bf236dffc3c68f1722245fa1c", "77387320", "8dea8feb847aeea91959e2d9f316ca97238b09e0ce01fbc8f7e1c4c534edfc29"},
+    };
+
+    static String[] camera(String id) {
+        for (String[] c : CAMERAS) if (c[0].equals(id == null ? "" : id)) return c;
+        return CAMERAS[0];
+    }
+
     /** Identifies the asset set; part of the "built" stamp so a new set rebuilds the video model. */
     static final String VERSION = "npu-video-v11/00e7c87f/8step/qnn2.52";
 }

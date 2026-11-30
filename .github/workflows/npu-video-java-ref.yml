@@ -27,8 +27,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {name: zoom-in, scale: '1.0', cfg: '1', motion: 8step, steps: '8', extra: '', lora: 'zoom-in@6a8aaab901694b3f9b6a1e5fb54d7e19bc4a3b0d'}
-          - {name: pan-left, scale: '1.0', cfg: '1', motion: 8step, steps: '8', extra: '', lora: 'pan-left@57c8d50da6d779dd5c3135ad16fcb86eb1ef158f'}
+          - {name: zoom-in-java, scale: '1.0', cfg: '1', motion: 8step, steps: '8', extra: '', lora: '', jlora: 'zoom-in@6a8aaab901694b3f9b6a1e5fb54d7e19bc4a3b0d'}
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
@@ -67,6 +66,10 @@ jobs:
             python scripts/npu-video/merge_motion_lora.py ck/motion.safetensors ck/lora.safetensors ck/motion_l.safetensors
             mv ck/motion_l.safetensors ck/motion.safetensors
           fi
+          if [ -n "${{ matrix.jlora }}" ]; then
+            L="${{ matrix.jlora }}"
+            curl -fsSL -o ck/jlora.safetensors "https://huggingface.co/guoyww/animatediff-motion-lora-${L%@*}/resolve/${L#*@}/diffusion_pytorch_model.safetensors"
+          fi
       - name: Java (CPU) — app sampler, 2 chained windows
         run: |
           set -e
@@ -75,7 +78,8 @@ jobs:
             ck/base.safetensors ck/motion.safetensors jt/out - vt/taesd_decoder_video.onnx \
             "${{ inputs.prompt || 'arms wide open, smiling, looking forward, a woman in a mountain meadow' }}${{ matrix.extra }}${{ inputs.suffix }}" ${{ matrix.steps }} \
             ${{ inputs.mode || 'chain' }} ${{ inputs.seed || '42' }} ${{ matrix.cfg }} \
-            "static, still image, frozen, motionless, oversaturated, posterized, high contrast, neon colors, lowres, worst quality, low quality, text, watermark, deformed"
+            "static, still image, frozen, motionless, oversaturated, posterized, high contrast, neon colors, lowres, worst quality, low quality, text, watermark, deformed" \
+            "${{ matrix.jlora && 'ck/jlora.safetensors' || '' }}"
           mkdir -p sheet && cp jt/out/java_sheet.png sheet/java_sheet_${{ matrix.name }}.png
       - name: Motion metric
         run: |

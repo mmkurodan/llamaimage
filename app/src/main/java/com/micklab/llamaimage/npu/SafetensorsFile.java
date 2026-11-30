@@ -101,6 +101,25 @@ final class SafetensorsFile implements Closeable {
         return out;
     }
 
+    /** Tensor as float32 values (from F16 / F32 / BF16). */
+    float[] readF32(String key) throws IOException {
+        Entry e = entries.get(key);
+        if (e == null) throw new IOException(key + " がありません");
+        long n = e.elements();
+        if (n > Integer.MAX_VALUE / 4) throw new IOException("テンソルが大きすぎます: " + key);
+        if (e.dtype.equals("F32")) {
+            ByteBuffer b = ByteBuffer.allocate((int) (e.end - e.begin)).order(ByteOrder.LITTLE_ENDIAN);
+            readFully(b, dataStart + e.begin);
+            float[] out = new float[(int) n];
+            b.asFloatBuffer().get(out);
+            return out;
+        }
+        short[] h = readFp16(key);
+        float[] out = new float[h.length];
+        for (int i = 0; i < h.length; i++) out[i] = Fp16.toFloat(h[i]);
+        return out;
+    }
+
     @Override
     public void close() throws IOException {
         raf.close();

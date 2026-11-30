@@ -7,7 +7,7 @@ import java.io.InputStream;
 import java.security.MessageDigest;
 import java.util.List;
 
-/** args: videoTemplates baseAssets checkpoint motion outDir pyAsmDir("-" = no comparison) taesdVideo prompt [steps [chain|t2v [seed]]] */
+/** args: videoTemplates baseAssets checkpoint motion outDir pyAsmDir("-" = no comparison) taesdVideo prompt [steps [chain|t2v [seed [cfg [negative [motionLora]]]]]] */
 public class NpuVideoJavaTest {
     public static void main(String[] a) throws Exception {
         File vt = new File(a[0]), ba = new File(a[1]), ck = new File(a[2]), mo = new File(a[3]), out = new File(a[4]);
@@ -16,7 +16,7 @@ public class NpuVideoJavaTest {
         NpuModelAssembler.assemble(ba, "text_encoder", ck, base, null);
         for (String f : new String[]{"tokenizer_vocab.json", "tokenizer_merges.txt"}) IoUtil.copy(new File(ba, f), new File(base, f));
         for (String p : NpuVideoPipeline.partsIn(vt, ".map.json")) {
-            NpuModelAssembler.assemble(vt, p, ck, mo, video, null);
+            NpuModelAssembler.assemble(vt, p, ck, mo, a.length > 13 && !a[13].isEmpty() ? new File(a[13]) : null, video, null);
             if (a[5].equals("-")) continue;
             String j = sha(new File(video, p + ".weights")), py = sha(new File(a[5], p + ".weights"));
             System.out.println("[java] " + p + ".weights java=" + j.substring(0, 16) + " python=" + py.substring(0, 16) + (j.equals(py) ? " SAME" : " DIFF"));
