@@ -201,7 +201,7 @@ public final class NpuVideoPipeline implements Closeable {
         int resident = 0;
         for (; resident < order.length; resident++) {
             long cost = bin[order[resident]] * 5 / 2 + (300L << 20);
-            if (avail <= 0 || used + cost > budget) break;
+            if (avail <= 0 || used + cost > budget || resident >= MAX_RESIDENT) break;
             used += cost;
         }
         log.log("NPU 動画: 空き " + (avail >> 20) + " MB → 常駐 " + resident + "/" + parts.length + " パート（見込み "
@@ -250,6 +250,13 @@ public final class NpuVideoPipeline implements Closeable {
     }
 
     /** Part {@code p}'s session: the resident one, or (onDemand) freshly opened; give it back with release. */
+    /**
+     * Parts kept open between uses. 0: on the device, 7-10 resident contexts plus parts opened per
+     * use made the HTP refuse contexts (1007) or crash while running (SSR), whatever the free RAM;
+     * every part opened per use (~10 s of loading per UNet pass) is the configuration that worked.
+     */
+    static int MAX_RESIDENT = 0;
+
     /** Resident parts in load order (the last ones are closed first when a per-use part does not load). */
     private final List<Integer> residents = new ArrayList<>();
 

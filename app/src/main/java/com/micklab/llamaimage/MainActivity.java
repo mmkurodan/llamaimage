@@ -2556,7 +2556,7 @@ public class MainActivity extends Activity {
     /** Changing this runs the precision check once automatically after the next NPU video. */
     static final String DIAG_ONCE = "2026-11-30b";
     /** Shown at the start of each video log: which build made it. */
-    static final String VIDEO_BUILD = "2026-12-01a（常駐の自動調整）";
+    static final String VIDEO_BUILD = "2026-12-01b（全パート都度読込）";
     private boolean vDiagnose;
     private Button vDiagButton;
     static final String PREFS_NPU_VIDEO_LOG = "npu_video_log";   // uri \n name of the last test log
