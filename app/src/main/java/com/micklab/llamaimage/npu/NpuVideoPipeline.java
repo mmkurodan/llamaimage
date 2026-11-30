@@ -75,7 +75,14 @@ public final class NpuVideoPipeline implements Closeable {
                             NpuPipeline.Log log, java.util.Set<String> failed) throws IOException {
         this.videoDir = videoDir;
         this.baseDir = baseDir;
-        this.qnn = qnnOptions;
+        // Loading WITHOUT enable_htp_spill_fill_buffer: with it the HTP refused the 3rd-6th resident
+        // context (1007); without it 17 loaded (v11). Compiling keeps it (cache marker logic).
+        if (qnnOptions != null) {
+            this.qnn = new HashMap<>(qnnOptions);
+            this.qnn.remove("enable_htp_spill_fill_buffer");
+        } else {
+            this.qnn = null;
+        }
         this.cacheDir = cacheDir;
         this.log = log;
         parts = partsIn(videoDir, ".onnx");

@@ -2419,6 +2419,18 @@ public class MainActivity extends Activity {
     static final int V_KEY_FPS = 8;
     private LinearLayout vAiOptions;
     private EditText vAiSecEdit, vAiFpsEdit, vAiMotionEdit;
+    private Button vAiBaseButton;
+    static final String PREFS_VIDEO_AI_BASE = "video_ai_base";
+    /** Added to the (translated) video prompt: Lightning at CFG 1 with a short prompt looks burnt. */
+    static final String V_SUFFIX_PHOTO = ", photo, natural colors, soft lighting, high quality, detailed";
+    static final String V_SUFFIX_ANIME = ", masterpiece, best quality, soft colors, detailed";
+
+    /** The selected base checkpoint for the AI video (default AbsoluteReality 1.8.1). */
+    private ModelCatalog.ModelSpec videoBase() {
+        String id = prefs().getString(PREFS_VIDEO_AI_BASE, ModelCatalog.ABSOLUTE_REALITY.id);
+        for (ModelCatalog.ModelSpec m : ModelCatalog.VIDEO_BASES) if (m.id.equals(id)) return m;
+        return ModelCatalog.ABSOLUTE_REALITY;
+    }
     private Button vAiFirstButton;
     private TextView vAiEstimate;
     private int vAiFirst;
@@ -2429,6 +2441,15 @@ public class MainActivity extends Activity {
         box.setOrientation(LinearLayout.VERTICAL);
         vAiOptions = box;
         vAiFirst = o.length > 2 ? clamp(parseInt(o[2], 1), 0, 2) : 1;
+        vAiBaseButton = button("", BTN_GHOST);
+        vAiBaseButton.setTextSize(13);
+        vAiBaseButton.setOnClickListener(x -> {
+            java.util.List<ModelCatalog.ModelSpec> b = ModelCatalog.VIDEO_BASES;
+            ModelCatalog.ModelSpec next = b.get((b.indexOf(videoBase()) + 1) % b.size());
+            prefs().edit().putString(PREFS_VIDEO_AI_BASE, next.id).apply();
+            updateAiVideoOptions();
+        });
+        box.addView(vAiBaseButton, sizedLp(ViewGroup.LayoutParams.MATCH_PARENT, dp(44), 0, 0, 0, 10));
         vAiFirstButton = button("", BTN_GHOST);
         vAiFirstButton.setTextSize(13);
         vAiFirstButton.setOnClickListener(x -> {
@@ -2498,6 +2519,7 @@ public class MainActivity extends Activity {
         if (vAiFirstButton == null) return;
         if (vAiFirst == 2 && initBitmap == null) vAiFirst = 0;
         vAiFirstButton.setText(V_FIRST_LABELS[vAiFirst]);
+        if (vAiBaseButton != null) vAiBaseButton.setText("元モデル: " + videoBase().title);
         if (vDiagButton != null) vDiagButton.setText(onOff("生成後に精度診断（NPU と CPU を比較、数分）", vDiagnose));
         int sec = aiSec(), fps = aiFps(), frames = 8, steps = com.micklab.llamaimage.npu.NpuVideoAssets.STEPS;
         int win = aiWindows(sec, frames), keys = aiKeyFrames(win, frames);
@@ -2652,7 +2674,7 @@ public class MainActivity extends Activity {
         // checkpoint (DreamShaper 8 LCM) + the Lightning motion module is distilled twice and
         // gives burnt, blotchy frames (2026-11-29: reproduced on the host CPU in fp32; AR 1.8.1
         // is clean). Its text encoder is built from the same checkpoint.
-        final ModelCatalog.ModelSpec spec = ModelCatalog.ABSOLUTE_REALITY;
+        final ModelCatalog.ModelSpec spec = videoBase();
         final File file = store.installedFile(spec);
         if (file == null) {
             ModelStore.DownloadState ds = store.queryDownload(spec);
@@ -2710,7 +2732,7 @@ public class MainActivity extends Activity {
             try {
                 PromptTranslator.Prepared q = tr.prepare(rawPrompt, "", false, nsfw);
                 if (q.blocked) throw new IOException("生成中止: " + q.note);
-                final String prompt = q.prompt;
+                final String prompt = q.prompt + (spec == ModelCatalog.TOONYOU ? V_SUFFIX_ANIME : V_SUFFIX_PHOTO);
                 if (!prompt.equals(rawPrompt)) runOnUiThread(() -> {
                     translatedPromptView.setText("英訳: " + prompt);
                     translatedPromptView.setVisibility(View.VISIBLE);
@@ -3154,8 +3176,10 @@ public class MainActivity extends Activity {
                     + "下のボタンで切り替えます。その画像から動き出します（前回の動画の続きも作れます: 最後のコマが表示中の画像）。\n"
                     + "・初回だけ NPU 向け最適化に 1 時間以上かかります（画面をつけたまま、充電しながらがおすすめ）。"
                     + "2 回目以降は最適化済みデータを読むので、準備数十秒＋生成十数秒です。\n"
-                    + "・元モデルは常に AbsoluteReality 1.8.1（2.1 GB、初回にダウンロード）。画像生成で選んだモデルとは別です"
-                    + "（LCM 系だと色が焼けるため）。Snapdragon 端末が必要です。\n"
+                    + "・元モデルは下のボタンで選べます（写実: AbsoluteReality / Photon / Juggernaut、アニメ: ToonYou）。"
+                    + "画像生成で選んだモデルとは別です（LCM 系だと色が焼けるため）。切り替えると初回にダウンロード（約 2 GB）と"
+                    + "NPU 向け最適化（約 30 分）をやり直します（前のモデルの動画用データは消えます）。"
+                    + "プロンプトには画質を上げる言葉を自動で足します。Snapdragon 端末が必要です。\n"
                     + "・終わるとダイアログが出ます。「ログを共有」で詳しいログを送れます。\n"
                     + "（このボタンの長押し: 最適化に失敗したパートの記録を消去）");
         }

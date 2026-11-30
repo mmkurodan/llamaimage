@@ -189,6 +189,17 @@ public final class ModelCatalog {
             "338b85bc4f7628bc42cce336242e79154a57c2a4360531436e97f7793568f18c",
             StableDiffusionNative.SAMPLE_DPMPP2M, 20, 7.0f);
 
+    public static final ModelSpec TOONYOU = new ModelSpec(
+            "toonyou_beta6",
+            "ToonYou Beta 6（アニメ・低速）",
+            "アニメ／イラスト調の SD1.5 モデル（AnimateDiff の作者推奨のひとつ）。20 step / CFG 7 が必要で、"
+                    + "CPU では 1 枚に数分かかる。NPU 対応。配布元: Hugging Face（Civitai 公式と同一ファイル）。",
+            HF + "frankjoshua/toonyou_beta6/resolve/9bb5e1c5be60ab664ec80bff429126e0844ac9fe/toonyou_beta6.safetensors",
+            "toonyou_beta6.safetensors",
+            2299933946L,
+            "e8d456c42e12841e6036ab283f976bb8eff873b8ad6b893945863eed4f80db33",
+            StableDiffusionNative.SAMPLE_DPMPP2M, 20, 7.0f);
+
     /** Tiny AutoEncoder for SD1.x/2.x: much faster, lower-memory final decode (slightly softer). */
     public static final ModelSpec TAESD = new ModelSpec(
             "taesd",
@@ -203,7 +214,11 @@ public final class ModelCatalog {
     /** Selectable image-generation models, recommended first. */
     public static final List<ModelSpec> MODELS = Collections.unmodifiableList(Arrays.asList(
             DREAMSHAPER8_LCM_ST, DREAMSHAPER8_LCM, ABSOLUTE_REALITY_LCM, PHOTON_LCM, SD_TURBO,
-            ABSOLUTE_REALITY, PHOTON, JUGGERNAUT_REBORN, SD15_BASE));
+            ABSOLUTE_REALITY, PHOTON, JUGGERNAUT_REBORN, TOONYOU, SD15_BASE));
+
+    /** Base checkpoints for the AI video (non-LCM SD1.5: LCM + Lightning burns). */
+    public static final List<ModelSpec> VIDEO_BASES = Collections.unmodifiableList(Arrays.asList(
+            ABSOLUTE_REALITY, PHOTON, JUGGERNAUT_REBORN, TOONYOU));
 
     public static final ModelSpec DEFAULT_MODEL = DREAMSHAPER8_LCM_ST;
 
@@ -213,7 +228,7 @@ public final class ModelCatalog {
      */
     static final java.util.Set<String> NPU_IDS = new java.util.HashSet<>(Arrays.asList(
             "dreamshaper8_lcm_st", "absolutereality_lcm", "photon_lcm",
-            "absolutereality_181", "photon_v1", "juggernaut_reborn"));
+            "absolutereality_181", "photon_v1", "juggernaut_reborn", "toonyou_beta6"));
 
     /** Id of the model adopted from an older version that matches no catalog entry. */
     public static final String IMPORTED_ID = "imported";
