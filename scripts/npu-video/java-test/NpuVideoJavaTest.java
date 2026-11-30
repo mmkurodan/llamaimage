@@ -7,7 +7,7 @@ import java.io.InputStream;
 import java.security.MessageDigest;
 import java.util.List;
 
-/** args: videoTemplates baseAssets checkpoint motion outDir pyAsmDir taesdVideo prompt */
+/** args: videoTemplates baseAssets checkpoint motion outDir pyAsmDir("-" = no comparison) taesdVideo prompt [steps [chain]] */
 public class NpuVideoJavaTest {
     public static void main(String[] a) throws Exception {
         File vt = new File(a[0]), ba = new File(a[1]), ck = new File(a[2]), mo = new File(a[3]), out = new File(a[4]);
@@ -17,19 +17,29 @@ public class NpuVideoJavaTest {
         for (String f : new String[]{"tokenizer_vocab.json", "tokenizer_merges.txt"}) IoUtil.copy(new File(ba, f), new File(base, f));
         for (String p : NpuVideoPipeline.partsIn(vt, ".map.json")) {
             NpuModelAssembler.assemble(vt, p, ck, mo, video, null);
+            if (a[5].equals("-")) continue;
             String j = sha(new File(video, p + ".weights")), py = sha(new File(a[5], p + ".weights"));
             System.out.println("[java] " + p + ".weights java=" + j.substring(0, 16) + " python=" + py.substring(0, 16) + (j.equals(py) ? " SAME" : " DIFF"));
             if (!j.equals(py)) throw new IllegalStateException("assembly differs");
         }
         IoUtil.copy(new File(a[6]), new File(video, "taesd_decoder_video.onnx"));
         System.out.println("[java] assembled in " + (System.currentTimeMillis() - t0) / 1000 + "s; timesteps "
-                + java.util.Arrays.toString(NpuVideoPipeline.timesteps(4)));
+                + java.util.Arrays.toString(NpuVideoPipeline.timesteps(a.length > 8 ? Integer.parseInt(a[8]) : 4)));
+        int steps = a.length > 8 ? Integer.parseInt(a[8]) : 4;
+        boolean chain = a.length > 9 && a[9].equals("chain");
         try (NpuVideoPipeline vp = new NpuVideoPipeline(base, video, null, null, msg -> System.out.println(msg))) {
             long t1 = System.currentTimeMillis();
-            List<byte[]> fr = vp.generate(a[7], 4, 42, new NpuVideoPipeline.Listener() {
+            NpuVideoPipeline.Listener li = new NpuVideoPipeline.Listener() {
                 public void onStep(int s, int n, long ms) { System.out.println("[java] step " + s + "/" + n + " " + ms + "ms"); }
                 public boolean isCancelled() { return false; }
-            });
+            };
+            List<byte[]> fr = new java.util.ArrayList<>();
+            float[] x = vp.generateLatents(a[7], steps, 42, null, 0, li);
+            for (int f = 0; f < vp.frames; f++) fr.add(vp.decodeFrame(x, f));
+            if (chain) {   // the app's next window: anchored on the last frame (motion 3 = start step steps/4)
+                float[] x2 = vp.generateLatents(a[7], steps, 43, vp.frameLatent(x, vp.frames - 1), steps / 4, li);
+                for (int f = 1; f < vp.frames; f++) fr.add(vp.decodeFrame(x2, f));
+            }
             System.out.println("[java] " + fr.size() + " frames " + vp.size + "px in " + (System.currentTimeMillis() - t1) / 1000 + "s");
             int w = vp.size;
             BufferedImage sheet = new BufferedImage(w * fr.size(), w, BufferedImage.TYPE_INT_RGB);
@@ -42,6 +52,7 @@ public class NpuVideoJavaTest {
             }
             javax.imageio.ImageIO.write(sheet, "png", new File(out, "java_sheet.png"));
             // the device's NPU-vs-CPU check (here CPU vs CPU: every part must give cos 1)
+            if (chain) return;
             vp.diagnose(a[7], 42, msg -> {
                 System.out.println("[java] " + msg);
                 if (!msg.contains("cos 1.00000")) throw new IllegalStateException("diagnose: " + msg);
