@@ -2450,6 +2450,15 @@ public class MainActivity extends Activity {
         row.addView(labeled("動き（1〜5）", vAiMotionEdit, true));
         for (int i = 1; i < 3; i++) ((LinearLayout.LayoutParams) row.getChildAt(i).getLayoutParams()).leftMargin = dp(8);
         box.addView(row, marginLp(0, 10, 0, 0));
+        vDiagnose = prefs().getBoolean(PREFS_VIDEO_DIAGNOSE, false);
+        vDiagButton = button("", BTN_GHOST);
+        vDiagButton.setTextSize(13);
+        vDiagButton.setOnClickListener(x -> {
+            vDiagnose = !vDiagnose;
+            prefs().edit().putBoolean(PREFS_VIDEO_DIAGNOSE, vDiagnose).apply();
+            updateAiVideoOptions();
+        });
+        box.addView(vDiagButton, sizedLp(ViewGroup.LayoutParams.MATCH_PARENT, dp(44), 0, 10, 0, 0));
         vAiEstimate = text("", 11, C_TEXT3);
         vAiEstimate.setLineSpacing(0, 1.2f);
         box.addView(vAiEstimate, marginLp(0, 6, 0, 0));
@@ -2489,6 +2498,7 @@ public class MainActivity extends Activity {
         if (vAiFirstButton == null) return;
         if (vAiFirst == 2 && initBitmap == null) vAiFirst = 0;
         vAiFirstButton.setText(V_FIRST_LABELS[vAiFirst]);
+        if (vDiagButton != null) vDiagButton.setText(onOff("生成後に精度診断（NPU と CPU を比較、数分）", vDiagnose));
         int sec = aiSec(), fps = aiFps(), frames = 8, steps = com.micklab.llamaimage.npu.NpuVideoAssets.STEPS;
         int win = aiWindows(sec, frames), keys = aiKeyFrames(win, frames);
         int start = aiStartStep(aiMotion(), steps);
@@ -2519,7 +2529,9 @@ public class MainActivity extends Activity {
 
     static final String PREFS_NPU_VIDEO_PENDING = "npu_video_pending";
     /** Run the per-part NPU-vs-CPU diagnosis after each NPU video (debug). */
-    static final boolean VIDEO_DIAGNOSE = false;
+    static final String PREFS_VIDEO_DIAGNOSE = "video_diagnose";
+    private boolean vDiagnose;
+    private Button vDiagButton;
     static final String PREFS_NPU_VIDEO_LOG = "npu_video_log";   // uri \n name of the last test log
     static final String PREFS_NPU_VIDEO_COMPILING = "npu_video_compiling";
     static final String PREFS_NPU_VIDEO_WATCHDOG = "npu_video_watchdog";
@@ -2790,7 +2802,7 @@ public class MainActivity extends Activity {
                 // The per-part NPU-vs-CPU check (vp.diagnose) is off: on 2026-11-29 every part matched
                 // (cos >= 0.9996) and the blotchy video was the LCM checkpoint, not the NPU. Set
                 // VIDEO_DIAGNOSE to run it again after a generation (adds ~50 s).
-                if (VIDEO_DIAGNOSE) {
+                if (vDiagnose) {
                     setStatusUi("NPU 動画: 精度診断中（NPU と CPU の比較、1〜2 分）…");
                     try {
                         vp.diagnose(prompt, seed, msg -> appendLogUi(msg));
