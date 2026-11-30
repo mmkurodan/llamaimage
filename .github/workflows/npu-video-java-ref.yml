@@ -27,10 +27,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {name: base, scale: '1.0', cfg: '1', motion: 8step, steps: '8', extra: ''}
-          - {name: dynamic-words, scale: '1.0', cfg: '1', motion: 8step, steps: '8', extra: ', twirling, spinning, flowing sleeves, dynamic motion, swaying'}
-          - {name: 4step, scale: '1.0', cfg: '1', motion: 4step, steps: '4', extra: ''}
-          - {name: 4step-dynamic, scale: '1.0', cfg: '1', motion: 4step, steps: '4', extra: ', twirling, spinning, flowing sleeves, dynamic motion, swaying'}
+          - {name: zoom-in, scale: '1.0', cfg: '1', motion: 8step, steps: '8', extra: '', lora: 'zoom-in@6a8aaab901694b3f9b6a1e5fb54d7e19bc4a3b0d'}
+          - {name: pan-left, scale: '1.0', cfg: '1', motion: 8step, steps: '8', extra: '', lora: 'pan-left@57c8d50da6d779dd5c3135ad16fcb86eb1ef158f'}
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
@@ -63,6 +61,12 @@ jobs:
           pip install safetensors numpy pillow
           python scripts/npu-video/scale_motion.py ck/motion.safetensors ck/motion_s.safetensors ${{ matrix.scale }}
           mv ck/motion_s.safetensors ck/motion.safetensors
+          if [ -n "${{ matrix.lora }}" ]; then
+            L="${{ matrix.lora }}"
+            curl -fsSL -o ck/lora.safetensors "https://huggingface.co/guoyww/animatediff-motion-lora-${L%@*}/resolve/${L#*@}/diffusion_pytorch_model.safetensors"
+            python scripts/npu-video/merge_motion_lora.py ck/motion.safetensors ck/lora.safetensors ck/motion_l.safetensors
+            mv ck/motion_l.safetensors ck/motion.safetensors
+          fi
       - name: Java (CPU) — app sampler, 2 chained windows
         run: |
           set -e
