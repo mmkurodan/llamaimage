@@ -7,7 +7,7 @@ import java.io.InputStream;
 import java.security.MessageDigest;
 import java.util.List;
 
-/** args: videoTemplates baseAssets checkpoint motion outDir pyAsmDir("-" = no comparison) taesdVideo prompt [steps [chain]] */
+/** args: videoTemplates baseAssets checkpoint motion outDir pyAsmDir("-" = no comparison) taesdVideo prompt [steps [chain|t2v [seed]]] */
 public class NpuVideoJavaTest {
     public static void main(String[] a) throws Exception {
         File vt = new File(a[0]), ba = new File(a[1]), ck = new File(a[2]), mo = new File(a[3]), out = new File(a[4]);
@@ -27,6 +27,7 @@ public class NpuVideoJavaTest {
                 + java.util.Arrays.toString(NpuVideoPipeline.timesteps(a.length > 8 ? Integer.parseInt(a[8]) : 4)));
         int steps = a.length > 8 ? Integer.parseInt(a[8]) : 4;
         boolean chain = a.length > 9 && a[9].equals("chain");
+        long seed = a.length > 10 ? Long.parseLong(a[10]) : 42;
         try (NpuVideoPipeline vp = new NpuVideoPipeline(base, video, null, null, msg -> System.out.println(msg))) {
             long t1 = System.currentTimeMillis();
             NpuVideoPipeline.Listener li = new NpuVideoPipeline.Listener() {
@@ -34,10 +35,10 @@ public class NpuVideoJavaTest {
                 public boolean isCancelled() { return false; }
             };
             List<byte[]> fr = new java.util.ArrayList<>();
-            float[] x = vp.generateLatents(a[7], steps, 42, null, 0, li);
+            float[] x = vp.generateLatents(a[7], steps, seed, null, 0, li);
             for (int f = 0; f < vp.frames; f++) fr.add(vp.decodeFrame(x, f));
             if (chain) {   // the app's next window: anchored on the last frame (motion 3 = start step steps/4)
-                float[] x2 = vp.generateLatents(a[7], steps, 43, vp.frameLatent(x, vp.frames - 1), steps / 4, li);
+                float[] x2 = vp.generateLatents(a[7], steps, seed + 1, vp.frameLatent(x, vp.frames - 1), steps / 4, li);
                 for (int f = 1; f < vp.frames; f++) fr.add(vp.decodeFrame(x2, f));
             }
             System.out.println("[java] " + fr.size() + " frames " + vp.size + "px in " + (System.currentTimeMillis() - t1) / 1000 + "s");
@@ -52,7 +53,7 @@ public class NpuVideoJavaTest {
             }
             javax.imageio.ImageIO.write(sheet, "png", new File(out, "java_sheet.png"));
             // the device's NPU-vs-CPU check (here CPU vs CPU: every part must give cos 1)
-            if (chain) return;
+            if (a.length > 9) return;
             vp.diagnose(a[7], 42, msg -> {
                 System.out.println("[java] " + msg);
                 if (!msg.contains("cos 1.00000")) throw new IllegalStateException("diagnose: " + msg);
