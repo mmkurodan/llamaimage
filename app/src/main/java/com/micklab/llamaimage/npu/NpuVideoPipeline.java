@@ -434,18 +434,23 @@ public final class NpuVideoPipeline implements Closeable {
         Random rng = new Random(seed);
         for (int i = 0; i < n; i++) x[i] = (float) (rng.nextGaussian() * sig[s0]);   // init_noise_sigma = max sigma (trailing)
         float[] noise0 = null;
+        int k = 0;   // anchored frames: 1 (first frame) or more (the previous window's last frames)
         if (anchor != null) {
-            if (anchor.length != per) throw new IllegalArgumentException("anchor latent " + anchor.length + " != " + per);
-            for (int f = 0; f < frames; f++) for (int i = 0; i < per; i++) x[f * per + i] += anchor[i];
-            noise0 = new float[per];
-            for (int i = 0; i < per; i++) noise0[i] = (float) rng.nextGaussian();
+            if (anchor.length % per != 0 || anchor.length / per >= frames)
+                throw new IllegalArgumentException("anchor latent " + anchor.length + " != k * " + per);
+            k = anchor.length / per;
+            int last = (k - 1) * per;   // free frames start from the newest anchored frame
+            for (int f = 0; f < frames; f++)
+                for (int i = 0; i < per; i++) x[f * per + i] += anchor[(f < k ? f * per : last) + i];
+            noise0 = new float[anchor.length];
+            for (int i = 0; i < noise0.length; i++) noise0[i] = (float) rng.nextGaussian();
         }
         float[] in = new float[n];
         try {
         for (int s = s0; s < steps; s++) {
             if (listener.isCancelled()) return null;
             long t0 = System.currentTimeMillis();
-            if (anchor != null) for (int i = 0; i < per; i++) x[i] = anchor[i] + (float) sig[s] * noise0[i];
+            if (anchor != null) for (int i = 0; i < k * per; i++) x[i] = anchor[i] + (float) sig[s] * noise0[i];
             if (anchor != null && motionMask != null) keepStatic(x, anchor, noise0, (float) sig[s]);
             float scale = (float) (1.0 / Math.sqrt(sig[s] * sig[s] + 1.0));
             for (int i = 0; i < n; i++) in[i] = x[i] * scale;
@@ -461,7 +466,7 @@ public final class NpuVideoPipeline implements Closeable {
         } finally {
             dropPrefetch();   // part 0 of a step that will not come (the next window prefetches again)
         }
-        if (anchor != null) System.arraycopy(anchor, 0, x, 0, per);
+        if (anchor != null) System.arraycopy(anchor, 0, x, 0, k * per);
         if (anchor != null && motionMask != null) keepStatic(x, anchor, noise0, 0f);
         return x;
     }
@@ -479,7 +484,7 @@ public final class NpuVideoPipeline implements Closeable {
     /** Outside the mask every frame is reset to the anchor (at noise level sig, same noise for all frames). */
     private void keepStatic(float[] x, float[] anchor, float[] noise0, float sig) {
         int ll = latent * latent, per = 4 * ll;
-        for (int f = 1; f < frames; f++) {
+        for (int f = 0; f < frames; f++) {
             for (int c = 0; c < 4; c++) {
                 for (int i = 0; i < ll; i++) {
                     float m = motionMask[i];
@@ -497,6 +502,14 @@ public final class NpuVideoPipeline implements Closeable {
     }
 
     /** Frame {@code f}'s latent out of a window. */
+    /** Frames {@code from}..{@code from+n-1}'s latents, concatenated (anchor for the next window). */
+    public float[] frameLatents(float[] x, int from, int n) {
+        int per = 4 * latent * latent;
+        float[] out = new float[n * per];
+        System.arraycopy(x, from * per, out, 0, n * per);
+        return out;
+    }
+
     public float[] frameLatent(float[] x, int f) {
         int per = 4 * latent * latent;
         float[] one = new float[per];

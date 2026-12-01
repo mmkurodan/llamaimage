@@ -2678,24 +2678,32 @@ public class MainActivity extends Activity {
     private int aiFps() { return clamp(parseInt(vAiFpsEdit.getText().toString(), 8), 4, 30); }
     private int aiMotion() { return clamp(parseInt(vAiMotionEdit.getText().toString(), 3), 1, 5); }
 
-    /** Motion 1..5 -> first step of an anchored window (8 steps: 4 = stays close .. 0 = from noise). */
+    /**
+     * Motion 1..5 -> first step of an anchored window (8 steps). Never below 2: from step 0/1 the
+     * window is almost pure noise, so the anchored frames were ignored (2026-12-01: motion 5 =
+     * step 0 gave six unrelated clips for 5 s, and an input image was not followed).
+     */
     static int aiStartStep(int motion, int steps) {
-        return Math.max(0, Math.min(steps - 1, Math.round((5 - motion) * steps / 8f)));
+        int[] byMotion = {5, 4, 3, 2, 2};   // motion 1..5 (4 and 5: stronger words / camera motion move more)
+        return Math.max(2, Math.min(steps - 1, byMotion[clamp(motion, 1, 5) - 1] * steps / 8));
     }
 
-    /** Windows of {@code frames} (each next one continues from the last frame: +frames-1 key frames) for ~V_KEY_FPS. */
+    /** Frames each next window takes over from the previous one (keeps the motion going the same way). */
+    static final int V_OVERLAP = 2;
+
+    /** Windows of {@code frames} (each next one adds frames-V_OVERLAP key frames) for ~V_KEY_FPS. */
     static int aiWindows(int sec, int frames) {
-        return Math.max(1, Math.round((sec * V_KEY_FPS - 1) / (float) (frames - 1)));
+        return 1 + Math.max(0, Math.round((sec * V_KEY_FPS - frames) / (float) (frames - V_OVERLAP)));
     }
 
     static int aiKeyFrames(int windows, int frames) {
-        return frames + (windows - 1) * (frames - 1);
+        return frames + (windows - 1) * (frames - V_OVERLAP);
     }
 
     private void updateAiVideoOptions() {
         if (vAiFirstButton == null) return;
-        if (vAiFirst == 2 && initBitmap == null) vAiFirst = 0;
-        vAiFirstButton.setText(V_FIRST_LABELS[vAiFirst]);
+        // not silently switched to "from the prompt" (an app restart clears the input image)
+        vAiFirstButton.setText(V_FIRST_LABELS[vAiFirst] + (aiFirstSource() == null && vAiFirst != 0 ? "（画像が未選択）" : ""));
         if (vAiMaskButton != null) {
             Bitmap src = aiFirstSource();
             vAiMaskButton.setText(src == null ? "動かす範囲: 全体（画像から始めると指定可）"
@@ -2713,9 +2721,11 @@ public class MainActivity extends Activity {
         int win = aiWindows(sec, frames), keys = aiKeyFrames(win, frames);
         int start = aiStartStep(aiMotion(), steps);
         int passes = (vAiFirst == 0 ? steps : steps - start) + (win - 1) * (steps - start);
+        int perPass = 10;   // s per UNet pass with prefetch (2026-12-01: 8-10 s)
         vAiEstimate.setText(sec + " 秒 × " + fps + " fps = " + sec * fps + " コマ（生成するのは " + keys + " コマ: 8 コマずつ "
-                + win + " 回、前の最後のコマから続けて作ります。間のコマは補間）。生成の目安 約 " + Math.max(1, Math.round(passes * 20 / 60f))
-                + " 分（UNet " + passes + " 回 × 約 20 秒）。\n動き: 大きいほど 1 枚目から離れて大きく動きます（3 がおすすめ）。");
+                + win + " 回、前の区間の最後の " + V_OVERLAP + " コマから続けて作ります。間のコマは補間）。生成の目安 約 " + Math.max(1, Math.round(passes * perPass / 60f))
+                + " 分（UNet " + passes + " 回 × 約 " + perPass + " 秒）。\n動き: 大きいほど 1 枚目から離れて動きます（4 と 5 は同じ強さ。"
+                + "もっと動かすにはプロンプトに動作を書くか、カメラの動きを使います）。");
         prefs().edit().putString(PREFS_VIDEO_AI_OPTS, vAiSecEdit.getText() + "," + vAiFpsEdit.getText() + "," + vAiFirst
                 + "," + vAiMotionEdit.getText()).apply();
     }
@@ -2744,7 +2754,7 @@ public class MainActivity extends Activity {
     /** Changing this runs the precision check once automatically after the next NPU video. */
     static final String DIAG_ONCE = "2026-11-30b";
     /** Shown at the start of each video log: which build made it. */
-    static final String VIDEO_BUILD = "2026-12-01d（先読み・設定別キャッシュ）";
+    static final String VIDEO_BUILD = "2026-12-01e（区間のつなぎ修正）";
     private boolean vDiagnose;
     private Button vDiagButton;
     static final String PREFS_NPU_VIDEO_LOG = "npu_video_log";   // uri \n name of the last test log
@@ -2888,6 +2898,7 @@ public class MainActivity extends Activity {
         final long seed0 = parseLong(seedEdit.getText().toString(), -1);
         final int fps = aiFps(), sec = aiSec(), motion = aiMotion(), firstMode = vAiFirst;
         Bitmap firstSrc = firstMode == 1 ? lastBitmap : firstMode == 2 ? initBitmap : null;
+        appendLog("NPU 動画: 1 枚目の設定 = " + V_FIRST_LABELS[firstMode]);
         if (firstMode != 0 && firstSrc == null) {
             Toast.makeText(this, firstMode == 1 ? "表示中の画像がありません。先に画像を生成してください"
                     : "「画像→画像」の入力画像がありません", Toast.LENGTH_LONG).show();
@@ -3119,7 +3130,7 @@ public class MainActivity extends Activity {
                         }
                     });
             if (x == null) return null;
-            for (int f = w == 0 ? 0 : 1; f < vp.frames && out.size() < keys; f++) {
+            for (int f = w == 0 ? 0 : V_OVERLAP; f < vp.frames && out.size() < keys; f++) {
                 if (manager.isCancelRequested()) return null;
                 byte[] rgb = vp.decodeFrame(x, f);
                 if (pixMask != null) rgb = compositeRgb(rgb, firstRgb, pixMask);
@@ -3129,7 +3140,7 @@ public class MainActivity extends Activity {
                     runOnUiThread(() -> showImage(b));
                 }
             }
-            anchor = vp.frameLatent(x, vp.frames - 1);
+            anchor = vp.frameLatents(x, vp.frames - V_OVERLAP, V_OVERLAP);
         }
         return out;
     }
